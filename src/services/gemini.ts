@@ -359,12 +359,17 @@ Your task: Break down this code line-by-line and provide DEEP-DIVE core informat
 AUDIENCE LEVEL REQUIREMENTS:
 ${levelGuidelines}
 
-STRICT RULE ON EXPLANATIONS — NO VAGUE OR LAME DESCRIPTIONS:
-- NEVER say "checks condition: if true, executes the indented code block below" or "processes statement".
+STRICT RULES ON EXPLANATIONS — ZERO TOLERANCE FOR ROBOTIC FILLER:
+- NEVER say "assigns evaluated expression ..." or "executes: ..." or "checks condition: if true..." or "processes statement".
+- NEVER simply echo raw code, brackets, or expressions back inside the explanation string. Everyone knows brackets get evaluated; explain the ARCHITECTURAL PURPOSE and DATA FLOW:
+  * For entry points / importlib: explain third-party plugin discovery, dynamic loading via SPI, and decoupling.
+  * For dictionary merging (**a, **b): explain precedence rules (e.g. plugins overriding built-ins on key collision).
+  * For database connections (CVEDB vs None): explain why connection is deferred or bypassed under no-scan mode.
+  * For decorators (@classmethod): explain class-scope binding vs instance-scope binding.
 - ALWAYS explain specifically:
-  1. What function, method, or statement is used.
-  2. What it actually does with the variables written inside it.
-  3. The core reason/logic why it was written in this way, using terminology suited to ${level.toUpperCase()}.
+  1. What function, method, decorator, or construct is used.
+  2. What it actually does with the variables and runtime state.
+  3. The core architectural reason why it was written in this way, tailored strictly to ${level.toUpperCase()}.
 
 PROVIDE DEEP DIVE CORE INFORMATION FOR SIGNIFICANT LINES/BLOCKS:
 Where appropriate, populate the 'deepDive' object with:
@@ -453,6 +458,10 @@ function generateLocalFallbackAnalysis(
   let hasBreak = false;
   let hasForLoop = false;
   let hasFunction = false;
+  let hasEntryPoints = false;
+  let hasUnpacking = false;
+  let hasClassMethod = false;
+  let hasCVEDB = false;
 
   let i = 0;
   while (i < lines.length) {
@@ -747,16 +756,164 @@ function generateLocalFallbackAnalysis(
         : `prefix inspection: validates leading tokens without allocating intermediate substring slices`;
     }
 
-    // 14. Else / Fallback
-    else if (cleanCombined === 'else:') {
+    // 14. Decorators (@classmethod, @staticmethod, @property, etc.)
+    else if (cleanCombined.startsWith('@classmethod')) {
+      hasClassMethod = true;
       explanation = level === 'beginner'
-        ? `fallback branch: runs automatically if the checks above were not met`
+        ? `marks the method below as class-wide: it works directly on the class blueprint without needing to create a scanner object first`
         : level === 'intermediate'
-        ? `else branch: executes when previous conditional branches evaluated to false`
-        : `fallback control path: handles negative predicate branch`;
+        ? `@classmethod decorator: binds first parameter to 'cls' (the class object), enabling access to class constants like 'cls.CHECKER_ENTRYPOINT' before instantiation`
+        : `class-scoped dispatch decorator: binds invocation frame to metaclass type 'cls' to evaluate class-bound plugin registries prior to instance lifecycle initialization`;
+
+      deepDive = {
+        analogy: "The Architect's Blueprint vs a Finished House: Normal methods require a built house (self). A class method works directly with the architectural blueprint itself (cls), so you can look up features before building any house.",
+        cleverTrick: "Allows calling 'VersionScanner.load_checkers()' once at scanner boot without constructing a heavy scanner instance with directories, walker generators, and database connections.",
+        misconceptionClarified: "Does @classmethod instantiate the class? No, it passes the class object itself (cls) instead of an instance (self).",
+        underTheHood: "Wraps the function object in a classmethod descriptor, modifying Python's __get__ attribute binding protocol.",
+        suggestedQuestions: [
+          "Why use @classmethod instead of a normal instance method?",
+          "What is the difference between cls and self here?",
+          "Can a classmethod access instance variables?"
+        ]
+      };
+    } else if (cleanCombined.startsWith('@staticmethod')) {
+      explanation = level === 'beginner'
+        ? `marks the function as a standalone helper that does not modify class or object data`
+        : level === 'intermediate'
+        ? `@staticmethod decorator: defines a pure helper function isolated from instance state`
+        : `static routine decorator: unbinds method from instance and type receivers, enforcing pure function semantics`;
+    } else if (cleanCombined.startsWith('@')) {
+      const decName = cleanCombined.split('(')[0].replace(/^@/, '');
+      explanation = level === 'beginner'
+        ? `decorator '@${decName}': modifies or wraps the function below with extra capabilities`
+        : level === 'intermediate'
+        ? `applies decorator '@${decName}' to wrap function behavior and metadata`
+        : `higher-order decorator '@${decName}': wraps callable symbol with cross-cutting concern adapter`;
     }
 
-    // 15. Print statements
+    // 15. Plugin Discovery via Entry Points (importlib_metadata)
+    else if (cleanCombined.includes('importlib_metadata.entry_points') || cleanCombined.includes('entry_points().select')) {
+      hasEntryPoints = true;
+      const groupMatch = cleanCombined.match(/group\s*=\s*([^,\)]+)/);
+      const groupName = groupMatch ? groupMatch[1].trim() : 'cls.CHECKER_ENTRYPOINT';
+      
+      explanation = level === 'beginner'
+        ? `Plugin Discovery: searches all installed Python packages for third-party scanner plugins registered under '${groupName}' and loads them into a dictionary so external extensions work automatically`
+        : level === 'intermediate'
+        ? `queries importlib_metadata for entry point group '${groupName}', dynamically loads each discovered Checker class via .load(), and maps it by checker.name`
+        : `Plugin Service Provider Interface (SPI): discovers external extensions registered in package metadata under '${groupName}', dynamically imports classes via .load(), and registers them into 'entrypoint_checkers'`;
+
+      deepDive = {
+        analogy: "The Universal USB Port / Browser Extension Store: You don't rebuild your browser when you install an ad-blocker. The browser scans an extensions folder (entry points). Any extension declaring itself a checker is loaded and plugged in automatically on boot.",
+        cleverTrick: "Inversion of Control (IoC): Decouples core cve-bin-tool from third-party plugins. Anyone can publish a separate pip package (e.g. 'pip install custom-checker') that automatically registers without editing a single line of core scanner code.",
+        misconceptionClarified: "Does checker.load() run the vulnerability scan right now? No! It only imports the Python class definition into memory so it is ready to be instantiated when a matching target file is encountered.",
+        underTheHood: "Reads entry_points.txt from installed package metadata (.dist-info), resolving dotted module attribute paths at runtime via dynamic importlib.",
+        suggestedQuestions: [
+          "How do third-party plugins register themselves with this scanner?",
+          "What is an entry point in Python packaging?",
+          "Does checker.load() execute the checker immediately?"
+        ]
+      };
+    }
+
+    // 16. Built-in Checkers Population
+    else if (cleanCombined.includes('BUILTIN_CHECKERS')) {
+      explanation = level === 'beginner'
+        ? `loads all default vulnerability checkers that come built directly into this tool and stores them in 'builtin_checkers'`
+        : level === 'intermediate'
+        ? `iterates across BUILTIN_CHECKERS.values(), invoking .load() to populate 'builtin_checkers' dictionary mapping checker names to their classes`
+        : `resolves internal checker registry: loads default BUILTIN_CHECKERS implementations into in-memory dictionary lookup table`;
+    }
+
+    // 17. Dictionary Unpacking & Precedence Merging
+    else if (cleanCombined.includes('**builtin_checkers') || (cleanCombined.includes('**') && cleanCombined.includes('checkers'))) {
+      hasUnpacking = true;
+      explanation = level === 'beginner'
+        ? `merges built-in checkers and external plugin checkers into one master dictionary; if a plugin has the same name as a built-in, the plugin replaces it`
+        : level === 'intermediate'
+        ? `merges 'builtin_checkers' and 'entrypoint_checkers' into 'all_checkers' via dictionary unpacking (**); external plugins take precedence over built-ins on key collision`
+        : `consolidates registry dictionaries via dictionary unpacking (**): enforces precedence hierarchy where third-party entry point plugins override default internal checkers on identifier collision`;
+
+      deepDive = {
+        analogy: "Layering a custom theme over default settings: Default built-in checkers provide standard support; custom plugins layered on top override defaults if an author provides an updated scanner for the same tool.",
+        cleverTrick: "The double-splat (**) unpacks key-value pairs in left-to-right order, so keys in 'entrypoint_checkers' smoothly overwrite matching keys in 'builtin_checkers' without throwing key collision errors.",
+        misconceptionClarified: "Does unpacking create a deep copy? It creates a new dictionary containing shallow references to the same checker class objects, with virtually zero memory overhead.",
+        underTheHood: "Equivalent to dict.copy() followed by dict.update(), implemented in CPython as _PyDict_Merge for high-throughput dictionary concatenation.",
+        suggestedQuestions: [
+          "Why are entrypoint_checkers placed second after builtin_checkers?",
+          "What happens if a plugin has the same name as a built-in checker?",
+          "Is dictionary unpacking faster than calling .update()?"
+        ]
+      };
+    }
+
+    // 18. Return Statements
+    else if (cleanCombined.startsWith('return ') || cleanCombined === 'return') {
+      const retTarget = cleanCombined.replace(/^return\s*/, '').trim();
+      if (retTarget === 'all_checkers') {
+        explanation = level === 'beginner'
+          ? `hands back the complete 'all_checkers' dictionary containing all active checkers to whoever called this function`
+          : level === 'intermediate'
+          ? `returns consolidated 'all_checkers' dictionary mapping checker names to their class definitions to the caller`
+          : `returns consolidated registry 'all_checkers' across functional boundary for scanner dispatch`;
+      } else if (retTarget) {
+        explanation = level === 'beginner'
+          ? `returns result '${retTarget}' to whoever called this function`
+          : level === 'intermediate'
+          ? `returns evaluated '${retTarget}' to the calling context`
+          : `emits '${retTarget}' across routine return boundary`;
+      } else {
+        explanation = `returns control to the caller`;
+      }
+    }
+
+    // 19. CVE Database Initialization & Guards
+    else if (cleanCombined.includes('self.cve_db = None')) {
+      hasCVEDB = true;
+      explanation = level === 'beginner'
+        ? `sets database to None: leaves the database turned off since no scanning was requested, saving startup time and memory`
+        : level === 'intermediate'
+        ? `assigns None to 'self.cve_db': avoids opening SQLite database connection and acquiring file locks when scanning is disabled`
+        : `null-object pattern: explicitly sets database reference to None to eliminate connection latency and SQLite file-lock acquisition`;
+    } else if (cleanCombined.includes('self.cve_db = CVEDB(') || cleanCombined.includes('CVEDB(sources=')) {
+      hasCVEDB = true;
+      explanation = level === 'beginner'
+        ? `connects to the local CVE vulnerability database containing known security flaws so it can match files against known bugs`
+        : level === 'intermediate'
+        ? `initializes 'CVEDB' instance with configured vulnerability data sources (NVD, vendor advisories) for CVE signature matching`
+        : `instantiates CVEDB repository adapter: binds configured advisory data sources to query engine`;
+
+      deepDive = {
+        analogy: "Opening the Encyclopedia only when you need to look something up: If you're just organizing boxes in the garage, you don't open the 30-volume encyclopedia. Only when you're actually searching for security bugs do you open the CVE database.",
+        cleverTrick: "Deferred Initialization: Skipping CVEDB() when no_scan is True avoids seconds of startup lag and database lock contention on systems with multi-gigabyte CVE caches.",
+        misconceptionClarified: "Does CVEDB connect to the live internet every time? No, it reads from a locally cached SQLite database of CVE definitions, only checking for updates when scheduled.",
+        underTheHood: "Opens connection to local SQLite database cache, verifying schema migration versions and indexing hash lookup tables.",
+        suggestedQuestions: [
+          "What is CVEDB?",
+          "Why skip CVEDB when no_scan is True?",
+          "Where does CVEDB get its vulnerability data?"
+        ]
+      };
+    }
+
+    // 20. Else Branches
+    else if (cleanCombined === 'else:') {
+      if (hasNoScan) {
+        explanation = level === 'beginner'
+          ? `otherwise, if scanning IS enabled: proceeds to connect to the vulnerability database`
+          : level === 'intermediate'
+          ? `else branch: active scanning is enabled, proceeding to connect to CVEDB`
+          : `alternative control path: active scanning enabled; branches to persistent storage initialization`;
+      } else {
+        explanation = level === 'beginner'
+          ? `fallback branch: runs automatically if previous conditions were not met`
+          : level === 'intermediate'
+          ? `else branch: executes when preceding conditional checks evaluate to false`
+          : `fallback control path: handles negative predicate branch`;
+      }
+    }
+
+    // 21. Print Statements
     else if (cleanCombined.startsWith('print(')) {
       const msg = cleanCombined.replace('print(', '').replace(/\)$/, '').trim();
       explanation = level === 'beginner'
@@ -766,15 +923,41 @@ function generateLocalFallbackAnalysis(
         : `emits ${msg} to stdout stream`;
     }
 
-    // 16. Method definitions with return types
+    // 22. Method Definitions with return types
     else if (cleanCombined.startsWith('def ') && cleanCombined.includes('->')) {
       hasFunction = true;
       const fnSig = cleanCombined.replace('def ', '').replace(/:$/, '').trim();
-      explanation = level === 'beginner'
-        ? `defines function '${fnSig}': accepts scan inputs and gives back results as a stream`
-        : level === 'intermediate'
-        ? `declares method '${fnSig}': generator function yielding typed ScanInfo results`
-        : `declares generator method '${fnSig}': typed coroutine producing Iterator[ScanInfo] stream`;
+      const parts = fnSig.split('->');
+      const headerPart = parts[0]?.trim() || '';
+      const retType = parts[1]?.trim() || '';
+      const fnName = headerPart.split('(')[0]?.trim() || 'method';
+      const params = headerPart.match(/\((.*?)\)/)?.[1] || '';
+
+      if (retType.includes('dict') || fnName === 'load_checkers') {
+        explanation = level === 'beginner'
+          ? `defines method '${fnName}': discovers and loads vulnerability checkers, returning them as a dictionary catalog`
+          : level === 'intermediate'
+          ? `declares class method '${fnName}(${params})': discovers and returns a dictionary mapping checker name strings to their executable Checker class types`
+          : `defines factory method '${fnName}(${params})': returns typed mapping '${retType}' as the unified registry of vulnerability analyzers`;
+      } else if (retType.includes('Iterator') || retType.includes('Generator')) {
+        explanation = level === 'beginner'
+          ? `defines streaming generator '${fnName}': yields results one by one as they are found to save memory`
+          : level === 'intermediate'
+          ? `declares generator function '${fnName}(${params})' producing stream of ${retType}`
+          : `declares generator method '${fnName}(${params})': typed coroutine producing ${retType} stream`;
+      } else if (retType.includes('bool')) {
+        explanation = level === 'beginner'
+          ? `defines check function '${fnName}': returns True on success or False on error`
+          : level === 'intermediate'
+          ? `declares status query method '${fnName}(${params}) -> bool'`
+          : `defines predicate function '${fnName}(${params}) -> bool'`;
+      } else {
+        explanation = level === 'beginner'
+          ? `defines function '${fnName}' with inputs (${params}) returning ${retType}`
+          : level === 'intermediate'
+          ? `declares method '${fnName}(${params}) -> ${retType}'`
+          : `defines routine '${fnName}(${params}) -> ${retType}' establishing functional boundary`;
+      }
     } else if (cleanCombined.startsWith('def ')) {
       hasFunction = true;
       const fnName = cleanCombined.split('(')[0].replace('def', '').trim();
@@ -783,16 +966,76 @@ function generateLocalFallbackAnalysis(
         : level === 'intermediate'
         ? `defines function '${fnName}' encapsulating modular logic`
         : `defines routine '${fnName}' establishing functional boundary`;
-    } else if (cleanCombined.includes('=')) {
-      const varName = cleanCombined.split('=')[0].trim();
-      const val = cleanCombined.split('=').slice(1).join('=').trim();
-      explanation = level === 'beginner'
-        ? `stores value ${val} into variable '${varName}'`
-        : level === 'intermediate'
-        ? `assigns evaluated expression ${val} to '${varName}'`
-        : `binds computed value ${val} to symbol '${varName}'`;
-    } else {
-      explanation = `executes: ${cleanCombined}`;
+    }
+
+    // 23. Variable & Attribute Assignments (Clean, non-robotic)
+    else if (cleanCombined.includes('=')) {
+      const eqIdx = cleanCombined.indexOf('=');
+      const varName = cleanCombined.slice(0, eqIdx).trim();
+      const val = cleanCombined.slice(eqIdx + 1).trim();
+
+      if (varName === 'self.language_checkers_names' && val.includes('available_language_checkers')) {
+        explanation = level === 'beginner'
+          ? `calls 'available_language_checkers()' to find all supported language scanners and saves their names into 'self.language_checkers_names'`
+          : level === 'intermediate'
+          ? `queries 'self.available_language_checkers()' and caches the list of active language checker identifiers in instance state`
+          : `caches active language scanner identifiers in instance state via 'available_language_checkers()' invocation`;
+      } else if (varName === 'self.language_checkers' && val === 'valid_files') {
+        explanation = level === 'beginner'
+          ? `saves the list of validated files into 'self.language_checkers' for upcoming scanning steps`
+          : level === 'intermediate'
+          ? `assigns validated file candidates to instance attribute 'self.language_checkers'`
+          : `binds filtered file candidate collection to instance field 'self.language_checkers'`;
+      } else if (val === 'None') {
+        explanation = level === 'beginner'
+          ? `initializes '${varName}' to empty (None) until a value is needed`
+          : level === 'intermediate'
+          ? `explicitly initializes '${varName}' to None`
+          : `binds '${varName}' to null sentinel to release resources`;
+      } else if (val.startsWith('{') && val.endsWith('}')) {
+        explanation = level === 'beginner'
+          ? `constructs a dictionary collection and stores it into '${varName}'`
+          : level === 'intermediate'
+          ? `builds key-value mapping and assigns it to '${varName}'`
+          : `allocates dictionary mapping and binds to symbol '${varName}'`;
+      } else if (val.startsWith('[') && val.endsWith(']')) {
+        explanation = level === 'beginner'
+          ? `creates an ordered list and stores it into '${varName}'`
+          : level === 'intermediate'
+          ? `constructs list collection and binds it to '${varName}'`
+          : `allocates sequential list buffer and binds to symbol '${varName}'`;
+      } else if (val.includes('(') && val.endsWith(')')) {
+        const fnName = val.split('(')[0].trim();
+        explanation = level === 'beginner'
+          ? `calls '${fnName}()' and stores the result into '${varName}'`
+          : level === 'intermediate'
+          ? `invokes '${fnName}()' and binds the returned value to '${varName}'`
+          : `evaluates '${fnName}()' call expression and binds result to '${varName}'`;
+      } else {
+        explanation = level === 'beginner'
+          ? `sets '${varName}' to '${val}'`
+          : level === 'intermediate'
+          ? `stores '${val}' in '${varName}'`
+          : `binds symbol '${varName}' to value '${val}'`;
+      }
+    }
+
+    // 24. Clean Generic Fallback (NO "executes: ..." robotic echoes)
+    else {
+      if (cleanCombined.includes('(') && cleanCombined.endsWith(')')) {
+        const callName = cleanCombined.split('(')[0].trim();
+        explanation = level === 'beginner'
+          ? `runs '${callName}()' to execute its task`
+          : level === 'intermediate'
+          ? `invokes method '${callName}()'`
+          : `evaluates call expression '${callName}()'`;
+      } else {
+        explanation = level === 'beginner'
+          ? `runs operation: ${cleanCombined}`
+          : level === 'intermediate'
+          ? `evaluates statement: ${cleanCombined}`
+          : `processes statement: ${cleanCombined}`;
+      }
     }
 
     lineExplanations.push({
@@ -909,6 +1152,53 @@ function generateLocalFallbackAnalysis(
         : level === 'intermediate'
         ? "Provides case-insensitive comparison, ensuring any capitalization of 'exit' triggers quitting."
         : "Normalizes input to lowercase, ensuring invariant sentinel matching across all character casing variations."
+    });
+  }
+
+  if (hasEntryPoints) {
+    rationales.push({
+      topic: "Why use 'importlib_metadata.entry_points()' instead of importing checker files directly?",
+      explanation: level === 'beginner'
+        ? "Like an App Store for the scanner: instead of hardcoding every possible software checker into one giant file, third-party developers can write their own scanner plugins in separate packages. The scanner discovers them automatically via entry points without needing to change any original source code."
+        : level === 'intermediate'
+        ? "Implements Inversion of Control (IoC) via Python package EntryPoints. Enables a decoupled plugin architecture where external packages can register custom CVE checkers via setup.cfg or pyproject.toml without modifying the core cve-bin-tool repository."
+        : "Service Provider Interface (SPI) pattern: decouples consumer from extension implementations. Resolves entry point metadata at runtime, eliminating hard compile-time dependencies and enabling dynamic third-party extension ecosystems.",
+      analogy: "The Universal USB Port: You can plug a mouse, a keyboard, or a webcam into a standard USB port without opening the computer motherboard and soldering wires."
+    });
+  }
+
+  if (hasUnpacking) {
+    rationales.push({
+      topic: "Why merge checkers using dictionary unpacking ({ **builtin_checkers, **entrypoint_checkers })?",
+      explanation: level === 'beginner'
+        ? "It combines all checkers into one master list, while ensuring that if an external plugin has the same name as a built-in one, the plugin takes over. It's like downloading a newer version of an app to replace the default one."
+        : level === 'intermediate'
+        ? "Dictionary unpacking enforces clean precedence ordering: left-to-right evaluation ensures that external plugins in 'entrypoint_checkers' override default implementations in 'builtin_checkers' upon key collision without raising errors."
+        : "Deterministic registry precedence: enforces extension override semantics where downstream plugins can monkey-patch or replace internal built-in analyzers via dictionary key shadowing.",
+      analogy: "Layering a custom theme over default settings: Default built-in checkers provide standard support; custom plugins layered on top override defaults if an author provides an updated scanner for the same tool."
+    });
+  }
+
+  if (hasClassMethod) {
+    rationales.push({
+      topic: "Why is 'load_checkers' defined as a @classmethod instead of an instance method?",
+      explanation: level === 'beginner'
+        ? "So the scanner can find all available tools right away without having to set up folders, files, and databases first."
+        : level === 'intermediate'
+        ? "Classmethods operate on the class itself (cls) rather than an instantiated object (self). This allows callers to inspect and list available checkers without creating a full VersionScanner instance with directory walkers and database connections."
+        : "Static factory lifecycle: decouples plugin registry discovery from object state instantiation, preventing circular dependency deadlocks during scanner initialization.",
+      analogy: "Looking at a restaurant menu outside the door before you sit down, order, and get a table."
+    });
+  }
+
+  if (hasCVEDB) {
+    rationales.push({
+      topic: "Why skip CVEDB initialization when self.no_scan is True?",
+      explanation: level === 'beginner'
+        ? "If the user only asked to unpack files or check help, there is no need to load the heavy database of security bugs, so skipping it saves memory and makes the tool instant."
+        : level === 'intermediate'
+        ? "Initializing CVEDB establishes a connection to a multi-gigabyte SQLite database and verifies schema locks. Skipping it in '--no-scan' mode saves significant startup time and eliminates lock contention."
+        : "Lazy resource allocation: defers relational database connection until scan phase verification. Prevents unneeded SQLite file-lock acquisition in extract-only or linting pipelines."
     });
   }
 

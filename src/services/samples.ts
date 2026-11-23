@@ -498,5 +498,209 @@ export const SAMPLE_PROJECTS: SampleProject[] = [
         }
       }
     ]
+  },
+  {
+    id: 'cve-checker-plugin-loader',
+    title: 'Plugin Discovery & Checker Registry (cve-bin-tool)',
+    subtitle: 'Dynamic plugin discovery via Python entry_points, classmethods, and dictionary precedence merging',
+    ecosystem: 'Python / Architecture & Extensibility',
+    tags: ['EntryPoints', 'ClassMethod', 'Plugins', 'importlib_metadata'],
+    files: [
+      {
+        fileName: 'version_scanner.py',
+        language: 'python',
+        content: `self.language_checkers = valid_files\nself.language_checkers_names = self.available_language_checkers()\n\nif self.no_scan:\n    self.cve_db = None\nelse:\n    self.cve_db = CVEDB(sources=sources)\n\n@classmethod\ndef load_checkers(cls) -> dict[str, type[Checker]]:\n    """Loads CVE checkers"""\n    entrypoint_checkers = {\n        checker.name: checker.load()\n        for checker in importlib_metadata.entry_points().select(\n            group=cls.CHECKER_ENTRYPOINT\n        )\n    }\n    builtin_checkers = {\n        checker.name: checker.load() for checker in BUILTIN_CHECKERS.values()\n    }\n    all_checkers = {\n        **builtin_checkers, **entrypoint_checkers\n    }\n    return all_checkers`,
+        summary: {
+          beginner: "Discovers and loads vulnerability checkers: loads third-party plugins from installed Python packages and merges them with default built-in checkers.",
+          intermediate: "Extensible plugin registry pattern: queries importlib_metadata entry points, binds Checker classes via @classmethod, and merges registries with plugin precedence.",
+          advanced: "Inversion of Control (IoC) Service Provider Interface: dynamically discovers and instantiates external package entry points, enforcing left-to-right dictionary shadowing."
+        },
+        lineExplanations: {
+          beginner: [
+            {
+              id: 'cp-l1',
+              lineNumber: 1,
+              endLineNumber: 1,
+              codeSnippet: 'self.language_checkers = valid_files',
+              explanation: 'saves the list of validated files into self.language_checkers for upcoming scanning steps'
+            },
+            {
+              id: 'cp-l2',
+              lineNumber: 2,
+              endLineNumber: 2,
+              codeSnippet: 'self.language_checkers_names = self.available_language_checkers()',
+              explanation: 'calls available_language_checkers() to find all supported language scanners and saves their names'
+            },
+            {
+              id: 'cp-l4',
+              lineNumber: 4,
+              endLineNumber: 7,
+              codeSnippet: 'if self.no_scan:\n    self.cve_db = None\nelse:\n    self.cve_db = CVEDB(sources=sources)',
+              explanation: 'if no-scan mode was requested, skips connecting to the database to save memory; otherwise connects to the local CVE vulnerability database',
+              deepDive: {
+                analogy: "Opening the Encyclopedia only when you need it: If you're only sorting boxes, you don't open a 30-volume encyclopedia. Only when scanning for security flaws do you open the CVE database.",
+                cleverTrick: "Bypasses SQLite database initialization latency and file locking when running in extract-only mode.",
+                misconceptionClarified: "Does CVEDB connect to the internet? No, it reads from a locally cached database.",
+                suggestedQuestions: ["Why skip CVEDB when no_scan is True?", "What is CVEDB?"]
+              }
+            },
+            {
+              id: 'cp-l9',
+              lineNumber: 9,
+              endLineNumber: 9,
+              codeSnippet: '@classmethod',
+              explanation: 'marks the method below as class-wide: it works directly on the class blueprint without needing to create a scanner object first',
+              deepDive: {
+                analogy: "Architect's Blueprint vs a Finished House: Normal methods need a built house (self). A class method works directly with the blueprint (cls), so you can look up features before building any house.",
+                cleverTrick: "Allows calling VersionScanner.load_checkers() once at startup without constructing a heavy scanner instance.",
+                suggestedQuestions: ["Why use @classmethod instead of a normal method?", "What is cls?"]
+              }
+            },
+            {
+              id: 'cp-l10',
+              lineNumber: 10,
+              endLineNumber: 11,
+              codeSnippet: 'def load_checkers(cls) -> dict[str, type[Checker]]:\n    """Loads CVE checkers"""',
+              explanation: 'defines class method load_checkers: discovers and loads all vulnerability checkers, returning them as a dictionary catalog'
+            },
+            {
+              id: 'cp-l12',
+              lineNumber: 12,
+              endLineNumber: 17,
+              codeSnippet: 'entrypoint_checkers = {\n    checker.name: checker.load()\n    for checker in importlib_metadata.entry_points().select(\n        group=cls.CHECKER_ENTRYPOINT\n    )\n}',
+              explanation: 'Plugin Discovery: searches all installed Python packages for third-party scanner plugins registered under cls.CHECKER_ENTRYPOINT and loads them into a dictionary so external extensions work automatically',
+              deepDive: {
+                analogy: "The Universal USB Port / Browser Extension Store: You don't rebuild your browser when you install an ad-blocker. The browser scans an extensions folder (entry points). Any extension declaring itself a checker is loaded and plugged in automatically.",
+                cleverTrick: "Inversion of Control (IoC): External developers can build separate pip packages (e.g. pip install custom-checker) that automatically register into the scanner without changing any core scanner code.",
+                misconceptionClarified: "Does checker.load() run the scan right now? No! It only imports the Python class into memory so it is ready to be instantiated when a matching file is found.",
+                underTheHood: "Reads entry_points.txt from installed package metadata (.dist-info), resolving module attribute paths at runtime via dynamic importlib.",
+                suggestedQuestions: ["How do third-party plugins register themselves?", "What is an entry point in Python packaging?"]
+              }
+            },
+            {
+              id: 'cp-l18',
+              lineNumber: 18,
+              endLineNumber: 20,
+              codeSnippet: 'builtin_checkers = {\n    checker.name: checker.load() for checker in BUILTIN_CHECKERS.values()\n}',
+              explanation: 'loads all default vulnerability checkers that come built directly into this tool and stores them in builtin_checkers'
+            },
+            {
+              id: 'cp-l21',
+              lineNumber: 21,
+              endLineNumber: 23,
+              codeSnippet: 'all_checkers = {\n    **builtin_checkers, **entrypoint_checkers\n}',
+              explanation: 'merges built-in checkers and external plugin checkers into one master dictionary; if a plugin has the same name as a built-in, the plugin replaces it',
+              deepDive: {
+                analogy: "Layering a custom theme over default settings: Default built-in checkers provide standard support; custom plugins layered on top override defaults if an author provides an updated scanner for the same tool.",
+                cleverTrick: "The double-splat (**) unpacks key-value pairs in left-to-right order, so keys in entrypoint_checkers smoothly overwrite matching keys in builtin_checkers without throwing key collision errors.",
+                suggestedQuestions: ["Why are entrypoint_checkers placed second after builtin_checkers?", "What happens on key collision?"]
+              }
+            },
+            {
+              id: 'cp-l24',
+              lineNumber: 24,
+              endLineNumber: 24,
+              codeSnippet: 'return all_checkers',
+              explanation: 'hands back the complete all_checkers dictionary containing all active checkers to whoever called this function'
+            }
+          ],
+          intermediate: [
+            {
+              id: 'cp-l1_i',
+              lineNumber: 1,
+              endLineNumber: 2,
+              codeSnippet: 'self.language_checkers = valid_files\nself.language_checkers_names = self.available_language_checkers()',
+              explanation: 'Caches validated file candidate paths and active language scanner identifiers into instance state.'
+            },
+            {
+              id: 'cp-l4_i',
+              lineNumber: 4,
+              endLineNumber: 7,
+              codeSnippet: 'if self.no_scan:\n    self.cve_db = None\nelse:\n    self.cve_db = CVEDB(sources=sources)',
+              explanation: 'Conditional database lifecycle: sets self.cve_db to None to skip connection locks in extract-only mode; otherwise instantiates CVEDB with configured vulnerability sources.'
+            },
+            {
+              id: 'cp-l9_i',
+              lineNumber: 9,
+              endLineNumber: 11,
+              codeSnippet: '@classmethod\ndef load_checkers(cls) -> dict[str, type[Checker]]:\n    """Loads CVE checkers"""',
+              explanation: 'Class method factory declaring method contract to discover, load, and return a dictionary mapping checker name strings to their executable Checker class types.'
+            },
+            {
+              id: 'cp-l12_i',
+              lineNumber: 12,
+              endLineNumber: 17,
+              codeSnippet: 'entrypoint_checkers = { ... importlib_metadata ... }',
+              explanation: 'Queries importlib_metadata for entry point group cls.CHECKER_ENTRYPOINT, dynamically loads each discovered Checker class via .load(), and maps it by checker.name in a dictionary comprehension.'
+            },
+            {
+              id: 'cp-l18_i',
+              lineNumber: 18,
+              endLineNumber: 20,
+              codeSnippet: 'builtin_checkers = { ... BUILTIN_CHECKERS.values() ... }',
+              explanation: 'Iterates across BUILTIN_CHECKERS.values(), invoking .load() to populate in-memory registry dictionary mapping default checker names to their classes.'
+            },
+            {
+              id: 'cp-l21_i',
+              lineNumber: 21,
+              endLineNumber: 23,
+              codeSnippet: 'all_checkers = { **builtin_checkers, **entrypoint_checkers }',
+              explanation: 'Merges builtin_checkers and entrypoint_checkers into all_checkers via dictionary unpacking (**); external plugins take precedence over built-ins upon key collision.'
+            },
+            {
+              id: 'cp-l24_i',
+              lineNumber: 24,
+              endLineNumber: 24,
+              codeSnippet: 'return all_checkers',
+              explanation: 'Returns consolidated all_checkers dictionary mapping checker names to their class definitions to the caller.'
+            }
+          ],
+          advanced: [
+            {
+              id: 'cp-l9_a',
+              lineNumber: 9,
+              endLineNumber: 24,
+              codeSnippet: 'load_checkers(cls) -> dict[str, type[Checker]]',
+              explanation: 'Plugin SPI pattern: discovers external package entry points, resolves class definitions at runtime via importlib, and enforces precedence hierarchy where third-party plugins override internal built-in analyzers.'
+            }
+          ]
+        },
+        whyBuiltRationales: {
+          beginner: [
+            {
+              topic: "Why use 'importlib_metadata.entry_points()' instead of importing checker files directly?",
+              explanation: "Like an App Store for the scanner: instead of hardcoding every possible software checker into one giant file, third-party developers can write their own scanner plugins in separate packages. The scanner discovers them automatically via entry points without needing to change any original source code.",
+              analogy: "The Universal USB Port: You can plug a mouse, a keyboard, or a webcam into a standard USB port without opening the computer motherboard and soldering wires."
+            },
+            {
+              topic: "Why merge checkers using dictionary unpacking ({ **builtin_checkers, **entrypoint_checkers })?",
+              explanation: "It combines all checkers into one master list, while ensuring that if an external plugin has the same name as a built-in one, the plugin takes over. It's like downloading a newer version of an app to replace the default one.",
+              analogy: "Layering a custom theme over default settings: Default built-in checkers provide standard support; custom plugins layered on top override defaults if an author provides an updated scanner for the same tool."
+            },
+            {
+              topic: "Why is 'load_checkers' defined as a @classmethod instead of an instance method?",
+              explanation: "So the scanner can find all available tools right away without having to set up folders, files, and databases first.",
+              analogy: "Looking at a restaurant menu outside the door before you sit down, order, and get a table."
+            }
+          ],
+          intermediate: [
+            {
+              topic: "Inversion of Control (IoC) via Python package EntryPoints",
+              explanation: "Enables a decoupled plugin architecture where external packages can register custom CVE checkers via setup.cfg or pyproject.toml without modifying the core cve-bin-tool repository."
+            },
+            {
+              topic: "Dictionary precedence ordering in left-to-right unpacking",
+              explanation: "Left-to-right evaluation ensures that external plugins in entrypoint_checkers override default implementations in builtin_checkers upon key collision without raising errors."
+            }
+          ],
+          advanced: [
+            {
+              topic: "Service Provider Interface (SPI) runtime decoupling",
+              explanation: "Resolves entry point metadata at runtime, eliminating hard compile-time dependencies and enabling dynamic third-party extension ecosystems."
+            }
+          ]
+        }
+      }
+    ]
   }
 ];
