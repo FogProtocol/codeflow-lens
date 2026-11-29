@@ -1,6 +1,13 @@
-import React, { useState } from 'react';
-import { X, Key, Check, AlertCircle, ExternalLink, Globe, ShieldCheck } from 'lucide-react';
-import { getStoredApiKey, setStoredApiKey, clearStoredApiKey } from '../services/gemini';
+import React, { useState, useEffect } from 'react';
+import { X, Key, Check, AlertCircle, ExternalLink, Globe, ShieldCheck, Sparkles, Cpu } from 'lucide-react';
+import { 
+  getStoredApiKey, 
+  setStoredApiKey, 
+  clearStoredApiKey,
+  getStoredAIProvider,
+  setStoredAIProvider
+} from '../services/gemini';
+import { AIProvider } from '../types';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -8,39 +15,104 @@ interface SettingsModalProps {
   onKeySaved: () => void;
 }
 
+const PROVIDERS: Array<{
+  id: AIProvider;
+  name: string;
+  badge: string;
+  badgeColor: string;
+  description: string;
+  keyUrl: string;
+  placeholder: string;
+}> = [
+  {
+    id: 'anthropic',
+    name: 'Anthropic Claude (Sonnet 3.5 / 3.7)',
+    badge: 'Premier Code Intelligence',
+    badgeColor: 'bg-amber-100 text-amber-800 border-amber-200',
+    description: 'Universally recognized for nuanced code explanations, deep logical reasoning, and single-read satisfaction.',
+    keyUrl: 'https://console.anthropic.com/settings/keys',
+    placeholder: 'sk-ant-api03-...',
+  },
+  {
+    id: 'gemini',
+    name: 'Google Gemini (Gemini 2.5 Flash)',
+    badge: '100% Free Forever Tier',
+    badgeColor: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+    description: 'Ultra-fast and cost-free via Google AI Studio. Excellent for instant walkthroughs and code querying.',
+    keyUrl: 'https://aistudio.google.com/app/apikey',
+    placeholder: 'AIzaSy...',
+  },
+  {
+    id: 'openrouter',
+    name: 'OpenRouter (Claude Sonnet / DeepSeek R1)',
+    badge: 'Universal Gateway',
+    badgeColor: 'bg-purple-100 text-purple-800 border-purple-200',
+    description: 'Direct browser access to Claude 3.5 Sonnet, DeepSeek, and leading open-weights models.',
+    keyUrl: 'https://openrouter.ai/keys',
+    placeholder: 'sk-or-v1-...',
+  },
+  {
+    id: 'openai',
+    name: 'OpenAI (GPT-4o / GPT-4o-mini)',
+    badge: 'Reliable Standard',
+    badgeColor: 'bg-blue-100 text-blue-800 border-blue-200',
+    description: 'High performance general code reasoning from OpenAI.',
+    keyUrl: 'https://platform.openai.com/api-keys',
+    placeholder: 'sk-proj-...',
+  },
+];
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, onKeySaved }) => {
-  const [apiKey, setApiKey] = useState(getStoredApiKey());
+  const [provider, setProvider] = useState<AIProvider>(getStoredAIProvider());
+  const [apiKey, setApiKey] = useState(getStoredApiKey(getStoredAIProvider()));
   const [isSaved, setIsSaved] = useState(false);
   const [showKey, setShowKey] = useState(false);
 
+  useEffect(() => {
+    if (isOpen) {
+      const activeProv = getStoredAIProvider();
+      setProvider(activeProv);
+      setApiKey(getStoredApiKey(activeProv));
+    }
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
+  const handleProviderChange = (newProv: AIProvider) => {
+    setProvider(newProv);
+    setStoredAIProvider(newProv);
+    setApiKey(getStoredApiKey(newProv));
+  };
+
   const handleSave = () => {
-    setStoredApiKey(apiKey);
+    setStoredAIProvider(provider);
+    setStoredApiKey(apiKey, provider);
     setIsSaved(true);
     onKeySaved();
     setTimeout(() => setIsSaved(false), 2000);
   };
 
   const handleClear = () => {
-    clearStoredApiKey();
+    clearStoredApiKey(provider);
     setApiKey('');
     onKeySaved();
   };
 
+  const currentProviderInfo = PROVIDERS.find(p => p.id === provider) || PROVIDERS[0];
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs animate-in fade-in">
-      <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden">
+      <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
         
         {/* Header (Light Theme) */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50 shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="p-2 bg-blue-100 text-blue-700 rounded-lg border border-blue-200">
-              <Key className="w-5 h-5" />
+              <Sparkles className="w-5 h-5 text-blue-600" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-slate-900">AI Engine & Netlify Setup</h2>
-              <p className="text-xs text-slate-500">Configure Free Gemini API Key & Zero-Cost Hosting</p>
+              <h2 className="text-base font-bold text-slate-900">AI Model & Deployment Setup</h2>
+              <p className="text-xs text-slate-500">Configure Claude Sonnet, Gemini Flash, or Zero-Key Local Mode</p>
             </div>
           </div>
           <button
@@ -52,21 +124,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
         </div>
 
         {/* Content */}
-        <div className="p-6 space-y-5 text-sm">
+        <div className="p-6 space-y-5 text-sm overflow-y-auto flex-1">
           
-          {/* Gemini API Key Box */}
+          {/* Provider Selection Tabs */}
           <div className="space-y-2">
+            <label className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center justify-between">
+              <span>Choose AI Question-Answering Model:</span>
+              <span className="text-[10px] text-blue-600 font-semibold">Active: {currentProviderInfo.name.split(' ')[0]}</span>
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {PROVIDERS.map((p) => {
+                const isSelected = p.id === provider;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => handleProviderChange(p.id)}
+                    className={`p-3 rounded-xl border text-left transition-all relative flex flex-col justify-between ${
+                      isSelected
+                        ? 'border-blue-600 bg-blue-50/60 ring-2 ring-blue-500/20 shadow-xs'
+                        : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <span className={`text-xs font-bold ${isSelected ? 'text-blue-950' : 'text-slate-800'}`}>
+                          {p.name}
+                        </span>
+                        {isSelected && <Check className="w-4 h-4 text-blue-600 shrink-0" />}
+                      </div>
+                      <p className="text-[11px] text-slate-500 line-clamp-2 leading-tight">
+                        {p.description}
+                      </p>
+                    </div>
+                    <div className="mt-2">
+                      <span className={`text-[9px] font-semibold px-2 py-0.5 rounded-full border ${p.badgeColor}`}>
+                        {p.badge}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Active Model API Key Box */}
+          <div className="space-y-2 pt-2 border-t border-slate-200">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                Google Gemini API Key
+              <label className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                <Key className="w-3.5 h-3.5 text-blue-600" />
+                <span>{currentProviderInfo.name} API Key</span>
               </label>
               <a
-                href="https://aistudio.google.com/app/apikey"
+                href={currentProviderInfo.keyUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="text-xs text-blue-600 hover:text-blue-800 font-semibold flex items-center gap-1"
               >
-                Get free key at AI Studio
+                Get API key
                 <ExternalLink className="w-3 h-3" />
               </a>
             </div>
@@ -76,8 +191,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
                 type={showKey ? 'text' : 'password'}
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
-                placeholder="AIzaSy..."
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 placeholder-slate-400 text-xs font-mono focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600 transition-all pr-24"
+                placeholder={currentProviderInfo.placeholder}
+                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 placeholder-slate-400 text-xs font-mono focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600 transition-all pr-24 shadow-inner"
               />
               <button
                 type="button"
@@ -91,7 +206,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
             <div className="flex items-center justify-between pt-1">
               <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Saved locally in browser localStorage only</span>
+                <span>Saved locally in browser localStorage only (zero server exposure)</span>
               </div>
               {apiKey && (
                 <button
@@ -105,12 +220,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
             </div>
           </div>
 
-          {/* Offline / Demo Notice */}
-          <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-950 flex items-start gap-2.5">
-            <AlertCircle className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+          {/* Zero-Config Demo Mode Available */}
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 flex items-start gap-2.5">
+            <Cpu className="w-4 h-4 text-slate-600 shrink-0 mt-0.5" />
             <div>
-              <span className="font-bold text-blue-900">Zero-Config Demo Mode Available: </span>
-              Even without an API key, the built-in walkthroughs (Python connection pool, React streaming, C lock-free queue) are fully interactive across all 3 levels. Adding your free Gemini API key lets you run the explainer and ask questions on any custom code you upload or paste.
+              <span className="font-bold text-slate-900">Zero-Config Local Mode: </span>
+              Even without any API key, CodeFlow Lens operates with a built-in deterministic execution and reasoning engine. It simulates code runs, checks algorithmic Big-O complexity, and explains architecture across Beginner, Intermediate, and Senior levels.
             </div>
           </div>
 
@@ -122,7 +237,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
             </div>
             <ol className="list-decimal list-inside text-xs text-slate-600 space-y-1.5 leading-relaxed pl-1 font-sans">
               <li>Open <strong className="text-slate-800">app.netlify.com/drop</strong> in your browser.</li>
-              <li>Drag and drop the <code className="text-blue-700 font-semibold">dist</code> folder from this project onto the browser page.</li>
+              <li>Drag and drop the <code className="text-blue-700 font-semibold">dist</code> folder from this project onto the page.</li>
               <li>Your site goes live instantly with a free <code className="text-blue-700">.netlify.app</code> URL and free SSL!</li>
             </ol>
           </div>
@@ -130,7 +245,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-3 px-6 py-3.5 bg-slate-50 border-t border-slate-200">
+        <div className="flex items-center justify-end gap-3 px-6 py-3.5 bg-slate-50 border-t border-slate-200 shrink-0">
           <button
             onClick={onClose}
             className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-200 transition-colors"
@@ -142,7 +257,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
             className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-2xs"
           >
             {isSaved ? <Check className="w-3.5 h-3.5" /> : null}
-            <span>{isSaved ? 'Saved!' : 'Save Key'}</span>
+            <span>{isSaved ? 'Saved!' : 'Save Model & Key'}</span>
           </button>
         </div>
 

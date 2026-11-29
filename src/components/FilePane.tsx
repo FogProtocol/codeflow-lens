@@ -64,6 +64,7 @@ interface FilePaneProps {
   onSelectAudienceLevel?: (level: AudienceLevel) => void;
   activeLine?: number | null;
   onLineClick?: (line: number) => void;
+  onOpenSettings?: () => void;
 }
 
 export const FilePane: React.FC<FilePaneProps> = ({
@@ -76,6 +77,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
   onSelectAudienceLevel,
   activeLine = null,
   onLineClick = () => {},
+  onOpenSettings,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [draftCode, setDraftCode] = useState(pane.content || '');
@@ -375,6 +377,17 @@ export const FilePane: React.FC<FilePaneProps> = ({
                 >
                   Safe Async Extractor
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const sample = `self.language_checkers = valid_files\nself.language_checkers_names = self.available_language_checkers()\n\nif self.no_scan:\n    self.cve_db = None\nelse:\n    self.cve_db = CVEDB(sources=sources)\n\n@classmethod\ndef load_checkers(cls) -> dict[str, type[Checker]]:\n    """Loads CVE checkers"""\n    entrypoint_checkers = {\n        checker.name: checker.load()\n        for checker in importlib_metadata.entry_points().select(\n            group=cls.CHECKER_ENTRYPOINT\n        )\n    }\n    builtin_checkers = {\n        checker.name: checker.load() for checker in BUILTIN_CHECKERS.values()\n    }\n    all_checkers = {\n        **builtin_checkers, **entrypoint_checkers\n    }\n    return all_checkers`;
+                    setDraftCode(sample);
+                    onUpdatePane({ fileName: 'version_scanner.py', language: 'python' });
+                  }}
+                  className="text-[10px] px-2.5 py-1 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 font-medium transition-colors"
+                >
+                  Plugin Registry Scanner
+                </button>
               </div>
             </div>
 
@@ -387,6 +400,8 @@ export const FilePane: React.FC<FilePaneProps> = ({
             fileName={pane.fileName}
             content={pane.content}
             language={pane.language}
+            summary={pane.summary}
+            codeSummary={pane.codeSummary}
             lineExplanations={pane.lineExplanations}
             whyBuiltRationales={pane.whyBuiltRationales}
             queries={pane.queries}
@@ -394,6 +409,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
             onLineClick={onLineClick}
             audienceLevel={audienceLevel}
             onAddQuery={handleAddQuery}
+            onOpenSettings={onOpenSettings}
           />
         </div>
       )}

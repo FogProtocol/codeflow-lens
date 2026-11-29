@@ -14,15 +14,18 @@ import {
   Layers,
   Play,
   Terminal,
-  RotateCcw
+  RotateCcw,
+  CheckCircle2
 } from 'lucide-react';
-import { LineByLineExplanation, WhyBuiltRationale, AudienceLevel, BlockQuery } from '../types';
-import { askBlockQueryWithGemini, simulateCodeRun } from '../services/gemini';
+import { LineByLineExplanation, WhyBuiltRationale, AudienceLevel, BlockQuery, CodeSummary } from '../types';
+import { askBlockQueryWithAI, simulateCodeRun, getStoredAIProvider } from '../services/gemini';
 
 interface DualStreamViewProps {
   fileName: string;
   content: string;
   language: string;
+  summary?: string;
+  codeSummary?: CodeSummary;
   lineExplanations: LineByLineExplanation[];
   whyBuiltRationales: WhyBuiltRationale[];
   queries: BlockQuery[];
@@ -30,12 +33,15 @@ interface DualStreamViewProps {
   onLineClick: (line: number) => void;
   audienceLevel: AudienceLevel | null;
   onAddQuery?: (query: BlockQuery) => void;
+  onOpenSettings?: () => void;
 }
 
 export const DualStreamView: React.FC<DualStreamViewProps> = ({
   fileName,
   content,
   language,
+  summary,
+  codeSummary,
   lineExplanations,
   whyBuiltRationales,
   queries,
@@ -43,6 +49,7 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
   onLineClick,
   audienceLevel,
   onAddQuery,
+  onOpenSettings,
 }) => {
   const [hoveredLineId, setHoveredLineId] = useState<string | null>(null);
   const [activeLineId, setActiveLineId] = useState<string | null>(null);
@@ -188,17 +195,19 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
     setQuestionInput('');
 
     try {
-      const answer = await askBlockQueryWithGemini(
-        content.slice(0, 1500),
+      const result = await askBlockQueryWithAI(
+        content.slice(0, 3000),
         fileName,
         q,
-        lineExplanations.map(e => e.explanation).join('; ')
+        lineExplanations.map(e => e.explanation).join('; '),
+        audienceLevel || 'intermediate'
       );
 
       const newQ: BlockQuery = {
         id: `q-${Date.now()}`,
         question: q,
-        answer: answer,
+        answer: result.answer,
+        provider: result.provider,
       };
 
       onAddQuery?.(newQ);
@@ -207,6 +216,7 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
         id: `q-${Date.now()}`,
         question: q,
         answer: `Note: ${err.message || 'Could not fetch response. Enter API key in settings or try again.'}`,
+        provider: 'Error Notice'
       });
     } finally {
       setIsAsking(false);
@@ -640,7 +650,101 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
               );
             })}
 
-            {/* 2. WHY BUILT IN SUCH WAY RATIONALE SECTION */}
+            {/* 2. EXECUTIVE CODE SUMMARY & EFFICIENCY PROFILE */}
+            {codeSummary && (
+              <div className="mt-8 pt-6 border-t-2 border-slate-200 space-y-3.5">
+                {/* Header */}
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <div className="p-1.5 rounded-lg bg-blue-100 text-blue-700">
+                      <Layers className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+                        <span>Executive Code Summary & Efficiency Profile</span>
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 capitalize">
+                          {audienceLevel || 'Intermediate'} View
+                        </span>
+                      </h3>
+                      <p className="text-[11px] text-slate-500">
+                        High-level operational overview, computational efficiency, and architectural assessment
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Section A: What this code actually does */}
+                <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-3">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                    <Sparkles className="w-4 h-4 text-amber-500" />
+                    <span>What This Code Actually Does:</span>
+                  </div>
+                  <p className="text-xs text-slate-700 leading-relaxed font-sans">
+                    {codeSummary.overview}
+                  </p>
+
+                  {/* Workflow Steps */}
+                  {codeSummary.workflow && codeSummary.workflow.length > 0 && (
+                    <div className="pt-2 border-t border-slate-100 space-y-2">
+                      <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                        Execution Flow & Data Journey:
+                      </div>
+                      <div className="grid grid-cols-1 gap-1.5">
+                        {codeSummary.workflow.map((step, sIdx) => (
+                          <div key={sIdx} className="flex items-start gap-2 text-xs text-slate-600 bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-200/60 font-sans">
+                            <span className="w-5 h-5 rounded-md bg-blue-100 text-blue-700 font-bold text-[10px] flex items-center justify-center shrink-0">
+                              {sIdx + 1}
+                            </span>
+                            <span className="pt-0.5">{step}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Section B: How efficient it is */}
+                <div className="p-4 rounded-2xl bg-gradient-to-br from-slate-900 to-slate-800 text-white shadow-xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-white">
+                      <Zap className="w-4 h-4 text-emerald-400" />
+                      <span>Computational Efficiency & Complexity:</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                        {codeSummary.efficiency.timeComplexity}
+                      </span>
+                      <span className="text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full bg-blue-500/20 text-blue-300 border border-blue-500/40">
+                        {codeSummary.efficiency.spaceComplexity}
+                      </span>
+                    </div>
+                  </div>
+
+                  <p className="text-xs text-slate-300 leading-relaxed font-sans">
+                    {codeSummary.efficiency.explanation}
+                  </p>
+
+                  {/* Key Strengths */}
+                  {codeSummary.efficiency.keyStrengths && codeSummary.efficiency.keyStrengths.length > 0 && (
+                    <div className="pt-2.5 border-t border-slate-700/80 space-y-1.5">
+                      <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                        Key Architectural Advantages:
+                      </div>
+                      <div className="space-y-1">
+                        {codeSummary.efficiency.keyStrengths.map((str, strIdx) => (
+                          <div key={strIdx} className="flex items-start gap-2 text-xs text-slate-300">
+                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                            <span>{str}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* 3. WHY BUILT IN SUCH WAY RATIONALE SECTION */}
             {whyBuiltRationales.length > 0 && (
               <div className="mt-8 pt-4 border-t border-slate-200">
                 <div className="flex items-center gap-2 mb-3">
@@ -682,11 +786,22 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
               </div>
             )}
 
-            {/* 3. IN-CARD QUERY BOX */}
+            {/* 4. IN-CARD QUERY BOX */}
             <div className="mt-8 pt-4 border-t border-slate-200">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 mb-2">
-                <MessageSquare className="w-3.5 h-3.5 text-blue-600" />
-                <span>Ask a Question About Any Line or Function:</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                  <MessageSquare className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Ask a Question About Any Line or Function:</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="text-[10px] text-slate-600 hover:text-blue-700 bg-slate-100 hover:bg-slate-200 px-2 py-0.5 rounded-lg border border-slate-300 transition-colors flex items-center gap-1 font-medium cursor-pointer"
+                  title="Configure AI Model (Sonnet / Gemini / OpenAI) in Settings"
+                >
+                  <Sparkles className="w-3 h-3 text-amber-500" />
+                  <span>AI Model: {getStoredAIProvider() === 'anthropic' ? 'Claude 3.5 Sonnet' : getStoredAIProvider() === 'openai' ? 'OpenAI GPT-4o' : getStoredAIProvider() === 'openrouter' ? 'OpenRouter Sonnet' : 'Google Gemini Flash'}</span>
+                </button>
               </div>
 
               {queries && queries.length > 0 && (
@@ -697,9 +812,17 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
                         <span className="text-blue-600 font-mono">Q:</span>
                         <span>{q.question}</span>
                       </div>
-                      <div className="text-slate-700 flex items-start gap-1.5 pl-2 border-l-2 border-emerald-500 pt-0.5">
-                        <CornerDownRight className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                        <span className="leading-relaxed">{q.answer}</span>
+                      <div className="text-slate-700 flex flex-col gap-1 pl-2 border-l-2 border-emerald-500 pt-0.5">
+                        <div className="flex items-start gap-1.5">
+                          <CornerDownRight className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                          <span className="leading-relaxed whitespace-pre-line">{q.answer}</span>
+                        </div>
+                        {q.provider && (
+                          <div className="text-[10px] font-semibold text-slate-400 pl-5 flex items-center gap-1 font-mono">
+                            <CheckCircle2 className="w-2.5 h-2.5 text-emerald-500" />
+                            <span>Generated by {q.provider}</span>
+                          </div>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -708,6 +831,14 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
 
               {/* Suggestions */}
               <div className="flex flex-wrap gap-1.5 mb-2.5">
+                <button
+                  type="button"
+                  onClick={() => handleAskQuestion("How efficient is this code and what is its Big-O complexity?")}
+                  className="text-[10px] px-2.5 py-1 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition-colors font-medium flex items-center gap-1"
+                >
+                  <Zap className="w-3 h-3 text-emerald-600" />
+                  <span>How efficient is this code?</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => handleAskQuestion("Why was this approach chosen instead of a simpler method?")}

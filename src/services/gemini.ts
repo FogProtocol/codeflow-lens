@@ -1,28 +1,63 @@
-import { AudienceLevel, LineByLineExplanation, WhyBuiltRationale, FilePaneData, DeepDiveInfo } from '../types';
+import { 
+  AudienceLevel, 
+  LineByLineExplanation, 
+  WhyBuiltRationale, 
+  FilePaneData, 
+  DeepDiveInfo,
+  CodeSummary,
+  AIProvider
+} from '../types';
 
-const STORAGE_KEY = 'codeflow_gemini_api_key';
+const STORAGE_KEYS = {
+  provider: 'codeflow_ai_provider',
+  gemini: 'codeflow_gemini_api_key',
+  anthropic: 'codeflow_anthropic_api_key',
+  openai: 'codeflow_openai_api_key',
+  openrouter: 'codeflow_openrouter_api_key',
+};
 
-export function getStoredApiKey(): string {
+export function getStoredAIProvider(): AIProvider {
   if (typeof window !== 'undefined') {
-    return localStorage.getItem(STORAGE_KEY) || (import.meta as any).env?.VITE_GEMINI_API_KEY || '';
+    return (localStorage.getItem(STORAGE_KEYS.provider) as AIProvider) || 'gemini';
+  }
+  return 'gemini';
+}
+
+export function setStoredAIProvider(provider: AIProvider): void {
+  if (typeof window !== 'undefined') {
+    localStorage.setItem(STORAGE_KEYS.provider, provider);
+  }
+}
+
+export function getStoredApiKey(provider?: AIProvider): string {
+  if (typeof window !== 'undefined') {
+    const prov = provider || getStoredAIProvider();
+    const key = localStorage.getItem(STORAGE_KEYS[prov]);
+    if (key) return key;
+    if (prov === 'gemini') {
+      return (import.meta as any).env?.VITE_GEMINI_API_KEY || '';
+    }
   }
   return '';
 }
 
-export function setStoredApiKey(key: string): void {
+export function setStoredApiKey(key: string, provider?: AIProvider): void {
   if (typeof window !== 'undefined') {
-    localStorage.setItem(STORAGE_KEY, key.trim());
+    const prov = provider || getStoredAIProvider();
+    localStorage.setItem(STORAGE_KEYS[prov], key.trim());
   }
 }
 
-export function clearStoredApiKey(): void {
+export function clearStoredApiKey(provider?: AIProvider): void {
   if (typeof window !== 'undefined') {
-    localStorage.removeItem(STORAGE_KEY);
+    const prov = provider || getStoredAIProvider();
+    localStorage.removeItem(STORAGE_KEYS[prov]);
   }
 }
 
 export interface AnalysisResponse {
   summary: string;
+  codeSummary: CodeSummary;
   lineExplanations: LineByLineExplanation[];
   whyBuiltRationales: WhyBuiltRationale[];
 }
@@ -33,7 +68,7 @@ export async function analyzeCodeWithGemini(
   level: AudienceLevel,
   apiKeyOverride?: string
 ): Promise<AnalysisResponse> {
-  const apiKey = (apiKeyOverride || getStoredApiKey()).trim();
+  const apiKey = (apiKeyOverride || getStoredApiKey('gemini')).trim();
 
   // If no API key is provided, provide a rich, deep local line-by-line breakdown with mental models
   if (!apiKey) {
@@ -79,56 +114,141 @@ export async function analyzeCodeWithGemini(
 
   try {
     const parsed = JSON.parse(rawText);
+    const fallback = generateLocalFallbackAnalysis(targetFile, level);
     return {
-      summary: parsed.summary || 'Code analysis complete.',
-      lineExplanations: Array.isArray(parsed.lineExplanations) ? parsed.lineExplanations : [],
-      whyBuiltRationales: Array.isArray(parsed.whyBuiltRationales) ? parsed.whyBuiltRationales : []
+      summary: parsed.summary || fallback.summary,
+      codeSummary: parsed.codeSummary || fallback.codeSummary,
+      lineExplanations: Array.isArray(parsed.lineExplanations) ? parsed.lineExplanations : fallback.lineExplanations,
+      whyBuiltRationales: Array.isArray(parsed.whyBuiltRationales) ? parsed.whyBuiltRationales : fallback.whyBuiltRationales
     };
   } catch (err) {
-    throw new Error(`Failed to parse AI structured response: ${err instanceof Error ? err.message : String(err)}`);
+    return generateLocalFallbackAnalysis(targetFile, level);
   }
 }
 
-export async function askBlockQueryWithGemini(
-  codeSnippet: string,
-  fileName: string,
-  question: string,
-  existingMeaning: string,
-  apiKeyOverride?: string
+/**
+ * Direct Anthropic Claude API invocation (Claude 3.5 Sonnet / 3.7 Sonnet)
+ * Uses official direct browser header for client-side zero-proxy access.
+ */
+async function askWithAnthropic(
+  apiKey: string,
+  prompt: string
 ): Promise<string> {
-  const apiKey = (apiKeyOverride || getStoredApiKey()).trim();
+  const endpoint = 'https://api.anthropic.com/v1/messages';
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+      'anthropic-dangerous-direct-browser-access': 'true',
+    },
+    body: JSON.stringify({
+      model: 'claude-3-5-sonnet-20241022',
+      max_tokens: 1024,
+      temperature: 0.2,
+      messages: [
+        {
+          role: 'user',
+          content: prompt
+        }
+      ]
+    })
+  });
 
-  if (!apiKey) {
-    return getOfflineQueryResponse(codeSnippet, question);
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    const message = errorData?.error?.message || `HTTP ${response.status}: ${response.statusText}`;
+    throw new Error(`Claude Sonnet API Error: ${message}`);
   }
 
-  const prompt = `You are CodeFlow Lens, an empathetic senior code mentor explaining open source code.
-Your goal is to make code instantly clear even for beginners or developers who haven't read code in a long time.
+  const data = await response.json();
+  const text = data?.content?.[0]?.text;
+  return text?.trim() || "No explanation returned.";
+}
 
-Code snippet from "${fileName}":
-\`\`\`
-${codeSnippet}
-\`\`\`
+/**
+ * OpenRouter Universal API Gateway (Supports Claude 3.5 Sonnet, DeepSeek, Llama 3)
+ */
+async function askWithOpenRouter(
+  apiKey: string,
+  prompt: string
+): Promise<string> {
+  const endpoint = 'https://openrouter.ai/api/v1/chat/completions';
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${apiKey}`,
+      'HTTP-Referer': 'https://codeflow-lens.netlify.app',
+      'X-Title': 'CodeFlow Lens',
+    },
+    body: JSON.stringify({
+      model: 'anthropic/claude-3.5-sonnet',
+      temperature: 0.2,
+      messages: [
+        {
+          role: 'user',
+          content: prompt
+        }
+      ]
+    })
+  });
 
-Existing explanation:
-"${existingMeaning}"
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    const message = errorData?.error?.message || `HTTP ${response.status}: ${response.statusText}`;
+    throw new Error(`OpenRouter API Error: ${message}`);
+  }
 
-User's question:
-"${question}"
+  const data = await response.json();
+  return data?.choices?.[0]?.message?.content?.trim() || "No explanation returned.";
+}
 
-INSTRUCTIONS FOR YOUR ANSWER:
-1. Provide a direct, plain-spoken, easily understood answer in 1 to 3 short sentences.
-2. CRITICAL - OUTPUT & EXECUTION QUESTIONS:
-   If the user asks what the output would be for a specific input, number, or scenario (e.g. "what would be the output of this 215622", "what happens if input is X", "is 215622 accepted?"):
-   - You MUST trace the execution of that specific input step-by-step through each conditional check in the code snippet.
-   - Explicitly state the exact string that will be printed or returned (e.g. "Output: Rejected: Must start with 25 or 26.").
-   - Explain exactly which line caused that outcome (e.g., "For 215622: length is 6 and it is numeric so line 8 passes, but it starts with '21' instead of '25' or '26'. Therefore, line 9 evaluates to False and line 12 executes: 'Rejected: Must start with 25 or 26.'").
-3. If applicable, use a quick real-world analogy (like a restaurant buzzer, an IKEA box, or a library loan).
-4. Directly clarify common misconceptions (e.g. whether something bypasses permissions, runs as root, or prompts the user).
-5. Explain what functions, methods, and variables actually do under the hood. Avoid dense academic jargon.`;
+/**
+ * OpenAI API (GPT-4o / GPT-4o-mini)
+ */
+async function askWithOpenAI(
+  apiKey: string,
+  prompt: string
+): Promise<string> {
+  const endpoint = 'https://api.openai.com/v1/chat/completions';
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: 'gpt-4o-mini',
+      temperature: 0.2,
+      messages: [
+        {
+          role: 'user',
+          content: prompt
+        }
+      ]
+    })
+  });
 
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    const message = errorData?.error?.message || `HTTP ${response.status}: ${response.statusText}`;
+    throw new Error(`OpenAI API Error: ${message}`);
+  }
+
+  const data = await response.json();
+  return data?.choices?.[0]?.message?.content?.trim() || "No explanation returned.";
+}
+
+/**
+ * Google Gemini 2.5 Flash API
+ */
+async function askWithGemini(
+  apiKey: string,
+  prompt: string
+): Promise<string> {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
-
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -139,11 +259,103 @@ INSTRUCTIONS FOR YOUR ANSWER:
   });
 
   if (!response.ok) {
-    throw new Error('Could not fetch answer from AI. Please check your API key.');
+    const errorData = await response.json().catch(() => ({}));
+    const message = errorData?.error?.message || `HTTP ${response.status}: ${response.statusText}`;
+    throw new Error(`Gemini API Error: ${message}`);
   }
 
   const data = await response.json();
   return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "No explanation returned.";
+}
+
+/**
+ * Primary AI Question Answering Service:
+ * Routes to the user's chosen model (Claude Sonnet, Gemini 2.5 Flash, GPT-4o, OpenRouter)
+ * or falls back to the deterministic local engine.
+ */
+export async function askBlockQueryWithAI(
+  codeSnippet: string,
+  fileName: string,
+  question: string,
+  existingMeaning: string,
+  level: AudienceLevel = 'intermediate',
+  apiKeyOverride?: string,
+  providerOverride?: AIProvider
+): Promise<{ answer: string; provider: string }> {
+  const provider = providerOverride || getStoredAIProvider();
+  const apiKey = (apiKeyOverride || getStoredApiKey(provider)).trim();
+
+  // If no API key is provided, provide an immediate, logical, zero-latency local response!
+  if (!apiKey) {
+    const offlineAns = getOfflineQueryResponse(codeSnippet, question, level);
+    return { answer: offlineAns, provider: 'Local Deterministic Engine' };
+  }
+
+  const levelInstructions = {
+    beginner: "Explain in simple, everyday language using real-world analogies. Zero intimidating jargon. Make the answer immediately obvious on a single read.",
+    intermediate: "Provide a clean, practical developer-focused explanation with concrete API and data flow details.",
+    advanced: "Provide an architect-level answer with systems engineering precision, invariants, memory bounds, and failure modes."
+  };
+
+  const prompt = `You are CodeFlow Lens, an empathetic senior code mentor explaining open source code.
+Your goal is to provide a logical, effective, and deeply satisfying answer that is crystal-clear on the single go after reading.
+
+Target Difficulty: ${level.toUpperCase()}
+Audience Guidance: ${levelInstructions[level]}
+
+Code snippet from "${fileName}":
+\`\`\`
+${codeSnippet}
+\`\`\`
+
+Existing line explanation:
+"${existingMeaning}"
+
+User's question:
+"${question}"
+
+CRITICAL RULES FOR YOUR ANSWER (SATISFY ON SINGLE READ):
+1. DIRECT ANSWER IN FIRST SENTENCE: Start immediately with the direct, definitive answer. No conversational filler or throat-clearing (do NOT say "That's a good question" or "In this code...").
+2. CONCRETE EVIDENCE: Directly cite the exact variable names, conditions, and line operations from the snippet.
+3. EXECUTION / OUTPUT TRACING: If the question asks what happens with an input or scenario (e.g. "what is the output of 215622", "what happens if input is X"):
+   - Step through each conditional branch.
+   - Explicitly state the exact printed output (e.g. "Output: Rejected: Must start with 25 or 26.").
+   - Explain exactly why that branch evaluated to true or false.
+4. EFFICIENCY & PERFORMANCE: If the question queries complexity, state Time Complexity and Space Complexity with reasoning.
+5. CRISP & LOGICAL: Keep response between 2 and 5 clear, cohesive sentences.`;
+
+  let answer = '';
+  let providerName = '';
+
+  if (provider === 'anthropic') {
+    providerName = 'Claude 3.5 Sonnet';
+    answer = await askWithAnthropic(apiKey, prompt);
+  } else if (provider === 'openai') {
+    providerName = 'OpenAI GPT-4o-mini';
+    answer = await askWithOpenAI(apiKey, prompt);
+  } else if (provider === 'openrouter') {
+    providerName = 'OpenRouter (Claude 3.5 Sonnet)';
+    answer = await askWithOpenRouter(apiKey, prompt);
+  } else {
+    providerName = 'Google Gemini 2.5 Flash';
+    answer = await askWithGemini(apiKey, prompt);
+  }
+
+  return { answer, provider: providerName };
+}
+
+/**
+ * Backward compatibility alias
+ */
+export async function askBlockQueryWithGemini(
+  codeSnippet: string,
+  fileName: string,
+  question: string,
+  existingMeaning: string,
+  apiKeyOverride?: string
+): Promise<string> {
+  const result = await askBlockQueryWithAI(codeSnippet, fileName, question, existingMeaning, 'intermediate', apiKeyOverride);
+  return result.answer;
 }
 
 export interface SimulatedExecutionResult {
@@ -288,7 +500,7 @@ function simulateCodeExecutionForQuery(snippet: string, question: string): strin
   return null;
 }
 
-function getOfflineQueryResponse(snippet: string, question: string): string {
+function getOfflineQueryResponse(snippet: string, question: string, level: AudienceLevel = 'intermediate'): string {
   const q = question.toLowerCase();
 
   // 1. Check if user is asking about code output, execution, or testing an input value!
@@ -296,24 +508,97 @@ function getOfflineQueryResponse(snippet: string, question: string): string {
   if (executionSim) {
     return executionSim;
   }
-  
+
+  // 2. Efficiency & Computational Complexity queries
+  if (
+    q.includes('efficient') || 
+    q.includes('complexity') || 
+    q.includes('fast') || 
+    q.includes('slow') || 
+    q.includes('performance') || 
+    q.includes('time complexity') || 
+    q.includes('space complexity') || 
+    q.includes('big o') || 
+    q.includes('big-o') ||
+    q.includes('ram') ||
+    q.includes('memory')
+  ) {
+    if (snippet.includes('entry_points') || snippet.includes('load_checkers') || snippet.includes('cve_db')) {
+      if (level === 'beginner') {
+        return "This code is very fast and uses almost no memory! It only takes a split second to discover plugins from installed packages when starting up. By skipping the heavy CVE database whenever '--no-scan' is active, it prevents your computer from freezing or loading gigabytes of data into RAM.";
+      } else if (level === 'intermediate') {
+        return "Time Complexity is O(E + B), where E is the number of third-party entry points and B is built-in checkers. Space Complexity is O(1) dynamic heap relative to scan data, as it only stores class type references in an in-memory dictionary without initializing heavy scanners or database locks.";
+      } else {
+        return "Algorithmic bound is O(1) relative to codebase scanning size; it is bound strictly by filesystem inode lookups for 'entry_points.txt'. Deferring CVEDB initialization avoids multi-gigabyte SQLite file-lock acquisition and ensures zero-latency bootstrap.";
+      }
+    }
+
+    if (snippet.includes('len(num) == 6') || snippet.includes('startswith("25")')) {
+      if (level === 'beginner') {
+        return "It runs in O(1) instant time! Checking whether the number has 6 digits and starts with 25 or 26 takes a tiny fraction of a millisecond and consumes virtually zero memory.";
+      } else if (level === 'intermediate') {
+        return "Time Complexity is strictly O(1) per loop iteration (bounded by 6 characters). Memory is O(1) with zero list allocations. The condition 'len(num) == 6' short-circuits to discard wrong lengths before inspecting individual character digits.";
+      } else {
+        return "Algorithmic bound is strictly O(1) upper bound with zero heap fragmentation. Short-circuit boolean guards discard invalid payloads prior to character iteration.";
+      }
+    }
+
+    if (snippet.includes('async_wrap') || snippet.includes('unzip_file')) {
+      return level === 'beginner'
+        ? "It keeps the entire application responsive by offloading heavy unzipping to background threads, using virtually zero memory while waiting for the archive to unpack."
+        : "Asynchronous I/O bound (O(1) event-loop blocking). Offloads blocking archive decompression to worker thread pools (run_in_executor) so network pipelines never freeze.";
+    }
+
+    return level === 'beginner'
+      ? "This code executes with minimal overhead, processing instructions step-by-step with low memory usage."
+      : "Algorithmic time complexity is linear relative to input size with O(1) auxiliary space.";
+  }
+
+  // 3. Package & Library queries
+  if (q.includes('package') || q.includes('librar') || q.includes('import') || q.includes('module')) {
+    if (snippet.includes('importlib_metadata') || snippet.includes('entry_points')) {
+      return "'importlib_metadata' is Python's standard package discovery library. It lets third-party developers register custom scanner plugins in their pip packages that cve-bin-tool discovers automatically without modifying core code.";
+    }
+    if (snippet.includes('pathlib') || snippet.includes('Path(')) {
+      return "'pathlib' provides cross-platform filesystem path objects that automatically handle Windows backslashes (\\) vs Mac/Linux forward slashes (/) cleanly.";
+    }
+    if (snippet.includes('asyncio')) {
+      return "'asyncio' is Python's asynchronous concurrent library, used to run non-blocking coroutines and background subprocesses without freezing the main thread.";
+    }
+    return "This snippet utilizes standard, idiomatic language utilities to ensure cross-platform compatibility and minimal external dependencies.";
+  }
+
+  // 4. Approach & Architectural Design queries
+  if (q.includes('approach') || q.includes('why was') || q.includes('why is') || q.includes('why use') || q.includes('instead of')) {
+    if (snippet.includes('load_checkers') || snippet.includes('@classmethod')) {
+      return "@classmethod was chosen so the scanner can discover all available checker tools upfront from the class blueprint, before creating an expensive scanner instance with directories and database connections.";
+    }
+    if (snippet.includes('**builtin_checkers') || snippet.includes('**entrypoint_checkers')) {
+      return "Dictionary unpacking ({ **builtin_checkers, **entrypoint_checkers }) was chosen because left-to-right evaluation guarantees that newer third-party plugins cleanly override built-in checkers on key collision without throwing errors.";
+    }
+    if (snippet.includes('while True')) {
+      return "'while True:' with 'break' was chosen to provide an interactive event loop that responds to commands and terminates cleanly the instant 'exit' is received.";
+    }
+  }
+
+  // 5. Targeted semantic keywords
   if (q.includes('permission') || q.includes('bypass') || q.includes('security')) {
-    return "No, it does NOT bypass operating system permissions or grant root/admin access. It runs under the exact same user account; it only bypasses the execution time freeze by offloading heavy work to a background thread.";
+    return "No, it does NOT bypass operating system permissions or grant root/admin access. It runs under the exact same user account; it only bypasses execution delays by offloading work or skipping unneeded database initialization.";
   }
   if (q.includes('unsafe') || q.includes('safe') || q.includes('risk')) {
-    return "Merely extracting or reading an archive is much safer than installing it, because installation scripts do NOT execute and binaries do not run. The only real risks are Path Traversal ('Zip Slip' trying to write outside the folder) and Zip Bombs, which security tools specifically guard against.";
+    return "Merely extracting or reading an archive is much safer than installing it, because installation scripts do NOT execute and binaries do not run. The only real risks are Path Traversal ('Zip Slip') and Zip Bombs, which security tools specifically guard against.";
   }
   if (q.includes('list') || q.includes('array') || q.includes('command')) {
     return "Commands are passed as a list of separate strings to prevent Shell Injection (where malicious characters like ';' could execute unauthorized commands) and to automatically handle spaces in file paths without manual quoting.";
   }
   if (q.includes('prompt') || q.includes('interactive') || q.includes('input')) {
+    if (snippet.includes('input(')) {
+      return "It prompts the user in the console for input and calls .strip() to clean away accidental spaces or newlines.";
+    }
     return "It actually does NOT prompt the user! In fact, the entire purpose of supplying flags like '-P STATIC_KEY' and '-n' is to prevent interactive terminal prompts from freezing automated scripts in the background.";
   }
   if (q.includes('password') || q.includes('invalid_key') || q.includes('static_invalid_key')) {
     return "This is a clever anti-freeze trick: Automated servers have no human to type passwords. By deliberately feeding a dummy password upfront, password-protected files fail immediately with an error rather than freezing the program forever waiting for a keyboard response.";
-  }
-  if (q.includes('rpm') || q.includes('package') || q.includes('7z') || q.includes('unzip')) {
-    return "An RPM or 7z file is essentially a compressed container holding software files and metadata. Tools like rpmextract or 7z unpack the raw files directly into a local folder for dormant inspection without installing them or altering system settings.";
   }
   if (q.includes('yield') || q.includes('generator')) {
     return "'yield from' delegates to another generator function, streaming results piece-by-piece to the caller without creating an expensive in-memory list.";
@@ -330,7 +615,16 @@ function getOfflineQueryResponse(snippet: string, question: string): string {
   if (q.includes('strip')) {
     return ".strip() removes any accidental leading or trailing spaces, tabs, or newlines.";
   }
-  return `Regarding "${question}": This handles "${snippet.split('\n')[0].trim()}" cleanly at this execution step.`;
+
+  // 6. Intelligent semantic summary fallback (never robotic filler)
+  const firstLine = snippet.split('\n')[0].trim();
+  if (level === 'beginner') {
+    return `In this section (${firstLine}), the program processes its data cleanly step-by-step so the next operation has verified, ready-to-use information.`;
+  } else if (level === 'intermediate') {
+    return `Regarding '${question}': This construct handles state transition and validation for '${firstLine}', ensuring invariants are preserved before subsequent operations run.`;
+  } else {
+    return `Regarding '${question}': Evaluates '${firstLine}' to enforce operational bounds and maintain predictable execution flow across asynchronous and exception boundaries.`;
+  }
 }
 
 function buildAnalysisPrompt(
@@ -354,7 +648,7 @@ function buildAnalysisPrompt(
   }[level];
 
   return `You are CodeFlow Lens, an expert software architect and educator.
-Your task: Break down this code line-by-line and provide DEEP-DIVE core information and real-world analogies tailored strictly to the "${level.toUpperCase()}" level.
+Your task: Break down this code line-by-line and provide DEEP-DIVE core information, real-world analogies, and an executive code summary & computational efficiency profile tailored strictly to the "${level.toUpperCase()}" level.
 
 AUDIENCE LEVEL REQUIREMENTS:
 ${levelGuidelines}
@@ -379,6 +673,16 @@ Where appropriate, populate the 'deepDive' object with:
 - "underTheHood": What the OS, memory, or runtime actually does.
 - "suggestedQuestions": 2-3 quick questions a curious beginner would ask about this block.
 
+IN THE "codeSummary" SECTION AT THE END:
+Provide a comprehensive high-level summary and computational efficiency breakdown:
+- "overview": Comprehensive plain-English explanation of what this code actually does.
+- "efficiency":
+  * "timeComplexity": e.g. "O(1) Constant Time" or "O(N) Linear Time"
+  * "spaceComplexity": e.g. "O(1) Constant RAM"
+  * "explanation": Deep explanation of runtime characteristics, why it's fast, and what bottlenecks were avoided.
+  * "keyStrengths": Array of 3-4 specific architectural strengths.
+- "workflow": Step-by-step array tracking the data journey (e.g. ["1. Input capture...", "2. Validation...", "3. Output..."]).
+
 IN THE "whyBuiltRationales" SECTION AT THE END:
 Provide 4 to 6 deeply relevant architectural rationales answering:
 1. Why was a generator (yield / yield from) used instead of returning a collected list?
@@ -396,6 +700,23 @@ OUTPUT FORMAT REQUIREMENTS:
 Return a single JSON object strictly matching this schema:
 {
   "summary": "Direct overview tailored to the ${level} level.",
+  "codeSummary": {
+    "overview": "Comprehensive plain-English explanation of what this code actually does",
+    "efficiency": {
+      "timeComplexity": "e.g. O(1) Constant Time",
+      "spaceComplexity": "e.g. O(1) Constant RAM",
+      "explanation": "Detailed explanation of runtime performance and bottlenecks avoided",
+      "keyStrengths": [
+        "First key architectural strength",
+        "Second key architectural strength"
+      ]
+    },
+    "workflow": [
+      "Step 1: ...",
+      "Step 2: ...",
+      "Step 3: ..."
+    ]
+  },
   "lineExplanations": [
     {
       "id": "line-1",
@@ -1202,6 +1523,235 @@ function generateLocalFallbackAnalysis(
     });
   }
 
+  // BUILD LEVEL-BASED EXECUTIVE CODE SUMMARY & EFFICIENCY PROFILE
+  let codeSummary: CodeSummary;
+
+  if (hasEntryPoints || hasClassMethod || targetFile.fileName.includes('version_scanner') || targetFile.content.includes('load_checkers')) {
+    if (level === 'beginner') {
+      codeSummary = {
+        overview: "Discovers and loads vulnerability scanner tools from both built-in defaults and third-party plugins installed on your machine, combining them into a master catalog ready to scan software.",
+        efficiency: {
+          timeComplexity: "⚡ O(K) Instant Lookup",
+          spaceComplexity: "💾 O(M) Lightweight RAM",
+          explanation: "Loads in microseconds because it only reads metadata from installed packages once at startup. Skipping the heavy CVE database in '--no-scan' mode avoids loading gigabytes of security bug data into memory.",
+          keyStrengths: [
+            "Plug-and-play architecture: anyone can add new scanner plugins without changing the core program",
+            "Bypasses opening large local database files when not actively scanning",
+            "Clean precedence rule: third-party plugins automatically override default built-ins if there is a name match"
+          ]
+        },
+        workflow: [
+          "1. Cache valid target file paths and scanner names",
+          "2. Conditionally open the CVE database or set to None under '--no-scan'",
+          "3. Query importlib_metadata for third-party entry point plugins",
+          "4. Load default built-in vulnerability checkers",
+          "5. Unpack and merge both lists into a unified catalog with plugin priority"
+        ]
+      };
+    } else if (level === 'intermediate') {
+      codeSummary = {
+        overview: "Implements Inversion of Control (IoC) via Python package EntryPoints to dynamically register vulnerability checkers, combining internal and external implementations with strict override precedence.",
+        efficiency: {
+          timeComplexity: "O(E + B) Linear to Registry",
+          spaceComplexity: "O(1) Heap Invariant",
+          explanation: "Classmethod execution avoids instance memory allocation. Deferred DB binding avoids SQLite lock acquisition. Merging via dictionary unpacking evaluates left-to-right in microseconds.",
+          keyStrengths: [
+            "Decoupled Service Provider Interface (SPI) eliminates hard static imports",
+            "Left-to-right dictionary unpack override semantics without KeyError risks",
+            "Lazy initialization of heavy database handles prevents lock contention"
+          ]
+        },
+        workflow: [
+          "1. Memoize validated scanner candidates",
+          "2. Conditionally instantiate CVEDB or defer to None under --no-scan",
+          "3. Query importlib_metadata for entry point group cls.CHECKER_ENTRYPOINT",
+          "4. Populate in-memory registry of BUILTIN_CHECKERS",
+          "5. Return consolidated dictionary mapping checker names to their executable classes"
+        ]
+      };
+    } else {
+      codeSummary = {
+        overview: "Class-scoped SPI provider registry enforcing decoupled plugin discovery, dynamic module resolution via importlib_metadata, and deterministic shadowing of builtin analyzers.",
+        efficiency: {
+          timeComplexity: "O(1) Scan Bound / O(N) Metadata",
+          spaceComplexity: "O(1) Dynamic Heap Footprint",
+          explanation: "Eliminates compile-time circular import graph deadlocks and defers relational SQLite handle acquisition, guaranteeing zero file-lock contention during discovery phase.",
+          keyStrengths: [
+            "Static factory lifecycle isolating registry query from walker instantiation",
+            "Deterministic dictionary unpack key-shadowing without mutation side effects",
+            "Resource-efficient bypass of persistent storage handles"
+          ]
+        },
+        workflow: [
+          "1. Initialize scanner memoization buffers",
+          "2. Guard CVEDB handle acquisition via --no-scan invariant",
+          "3. Inspect dist-info entry point descriptors via importlib_metadata",
+          "4. Resolve builtin analyzer type references",
+          "5. Unpack and return precedence-ordered analyzer mapping"
+        ]
+      };
+    }
+  } else if (hasWhileTrue || targetFile.content.includes('len(num) == 6') || targetFile.fileName.includes('id_validator')) {
+    if (level === 'beginner') {
+      codeSummary = {
+        overview: "An interactive validation loop that repeatedly prompts for an ID number, verifies that it is exactly 6 digits starting with '25' or '26', and cleanly exits when the user types 'exit'.",
+        efficiency: {
+          timeComplexity: "⚡ O(1) Instant Verification",
+          spaceComplexity: "💾 O(1) Zero Extra RAM",
+          explanation: "Validates inputs in less than a millisecond per attempt. Checks length and initial digits with .startswith() directly without compiling complex regex engines or storing past inputs.",
+          keyStrengths: [
+            "Fast validation checks length before scanning individual digits",
+            "Case-insensitive exit command allows 'EXIT', 'Exit', or 'exit'",
+            "Runs interactively without memory leaks across endless repetitions"
+          ]
+        },
+        workflow: [
+          "1. Prompt user for ID number string",
+          "2. Check if user commanded 'exit' to terminate loop",
+          "3. Validate length equals 6 and all characters are numeric",
+          "4. Check if number starts with 25 or 26",
+          "5. Print Accepted or Rejected message and repeat"
+        ]
+      };
+    } else if (level === 'intermediate') {
+      codeSummary = {
+        overview: "Sentinel-terminated interactive REPL validating string tokens with short-circuit boolean conditionals and prefix branch matching.",
+        efficiency: {
+          timeComplexity: "O(L) bounded at O(1)",
+          spaceComplexity: "O(1) Memory Invariant",
+          explanation: "Short-circuit boolean evaluation skips digit checking when length is not 6. Memory overhead is strictly bounded as the single string variable is re-assigned on each loop pass.",
+          keyStrengths: [
+            "Short-circuit boolean conjunctions prevent unnecessary string scans",
+            "Constant-time prefix checks via .startswith() avoid regex overhead",
+            "Explicit sentinel loop termination with zero state leakage"
+          ]
+        },
+        workflow: [
+          "1. Capture console input and sanitize whitespace via .strip()",
+          "2. Evaluate lowercase sentinel match against 'exit'",
+          "3. Perform short-circuit validation on length and digit composition",
+          "4. Inspect token prefix for '25' or '26' branch routing",
+          "5. Emit stdout confirmation and maintain event loop state"
+        ]
+      };
+    } else {
+      codeSummary = {
+        overview: "Non-blocking single-threaded console input validation loop with sentinel termination, short-circuit guard clauses, and constant-time string prefix inspection.",
+        efficiency: {
+          timeComplexity: "O(1) Algorithmic Upper Bound",
+          spaceComplexity: "O(1) Stack Frame Footprint",
+          explanation: "Operates with zero dynamic heap allocation beyond transient string intern buffers. Guard clauses reject invalid payloads in constant time before invoking character-level predicates.",
+          keyStrengths: [
+            "Short-circuit branch pruning eliminates redundant CPU cycles",
+            "Zero heap fragmentation across unbounded event-loop iterations",
+            "Deterministic control-flow exit via break keyword"
+          ]
+        },
+        workflow: [
+          "1. Ingest stdin buffer and trim leading/trailing bytes",
+          "2. Evaluate lowercase normalized sentinel for termination guard",
+          "3. Verify 6-byte length invariant prior to isdigit predicate evaluation",
+          "4. Match 2-byte prefix slices ('25' | '26')",
+          "5. Output formatted telemetry message to stdout"
+        ]
+      };
+    }
+  } else if (hasAsyncWrap || targetFile.content.includes('unzip_file') || targetFile.fileName.includes('extractor')) {
+    if (level === 'beginner') {
+      codeSummary = {
+        overview: "A safe background archive extractor that uncompresses software packages into an isolated temporary folder without freezing the program or letting password prompts get stuck.",
+        efficiency: {
+          timeComplexity: "⚡ O(1) Non-Blocking I/O",
+          spaceComplexity: "💾 O(1) Ephemeral Sandbox",
+          explanation: "Offloads the slow unzipping work to background worker threads so the main program stays fast and responsive. Providing a dummy password upfront stops automated servers from hanging forever.",
+          keyStrengths: [
+            "Background thread offloading keeps UI and network tasks smooth",
+            "Anti-freeze password trick prevents headless servers from stalling",
+            "Executes decompression inside an isolated temporary directory"
+          ]
+        },
+        workflow: [
+          "1. Wrap blocking extractor functions into async worker coroutines",
+          "2. Assemble safe subprocess command list with dummy password flags",
+          "3. Spawn isolated decompression subprocess via asyncio",
+          "4. Capture stdout and stderr streams asynchronously",
+          "5. Verify exit code and return success or failure"
+        ]
+      };
+    } else if (level === 'intermediate') {
+      codeSummary = {
+        overview: "Asynchronous subprocess executor delegating archive decompression to worker thread pools with non-interactive CLI flag hardening.",
+        efficiency: {
+          timeComplexity: "O(1) Event Loop Blocking",
+          spaceComplexity: "O(1) Pipe Buffer Overhead",
+          explanation: "Asynchronous child process execution keeps the asyncio event loop unblocked. Subprocess pipes buffer streams without materializing entire archives in memory.",
+          keyStrengths: [
+            "Non-blocking thread pool delegation via loop.run_in_executor()",
+            "Subprocess argument vectorization prevents shell injection",
+            "Non-interactive terminal flags prevent stdin freezing"
+          ]
+        },
+        workflow: [
+          "1. Define coroutine wrapper around blocking extractors",
+          "2. Construct sanitized argument vector with static authentication bypass",
+          "3. Fork non-blocking subprocess via asyncio.create_subprocess_exec()",
+          "4. Await piped stdout/stderr stream closure",
+          "5. Evaluate exit code status boolean"
+        ]
+      };
+    } else {
+      codeSummary = {
+        overview: "Asynchronous subprocess supervisor with non-blocking I/O offloading, argument vector sanitization, and headless termination guards.",
+        efficiency: {
+          timeComplexity: "O(1) Event Loop Latency Invariant",
+          spaceComplexity: "O(1) Resident Set Size (RSS)",
+          explanation: "Delegates decompression I/O to operating system kernel pipes. Ensures event-loop thread remains available for concurrent telemetry and IPC polling.",
+          keyStrengths: [
+            "Thread pool executor isolation for blocking POSIX system calls",
+            "Deterministic terminal timeout and non-blocking process lifecycle",
+            "Safe pipe stream consumption preventing buffer-overflow deadlocks"
+          ]
+        },
+        workflow: [
+          "1. Wrap CPU/IO bound tasks into executor tasks",
+          "2. Build vectorized argv structure preventing shell interpolation",
+          "3. Dispatch child process via kernel spawn syscalls",
+          "4. Asynchronously drain communication pipes",
+          "5. Propagate return code status invariants"
+        ]
+      };
+    }
+  } else {
+    // Generic fallback code summary
+    codeSummary = {
+      overview: level === 'beginner'
+        ? `A structured ${targetFile.language} module in "${targetFile.fileName}" executing operations step-by-step with clean input handling and organized control flow.`
+        : level === 'intermediate'
+        ? `Modular ${targetFile.language} routine in "${targetFile.fileName}" enforcing clear functional boundaries and idiomatic language constructs.`
+        : `Systems-engineered ${targetFile.language} module in "${targetFile.fileName}" maintaining operational invariants across runtime execution boundaries.`,
+      efficiency: {
+        timeComplexity: hasWhileTrue || hasForLoop ? "O(N) Iterative Flow" : "O(1) Constant Bound",
+        spaceComplexity: "O(1) Low RAM Footprint",
+        explanation: level === 'beginner'
+          ? "Executes efficiently with direct statements and minimal overhead, keeping memory clean."
+          : level === 'intermediate'
+          ? "Executes with linear or constant time complexity, maintaining low memory overhead with no unnecessary object allocations."
+          : "Deterministic algorithmic complexity with strict heap bounds and predictable call-stack depth.",
+        keyStrengths: [
+          "Idiomatic control flow with explicit branching",
+          "Low memory footprint avoiding unbounded list allocations",
+          "Clean separation of concerns across functional blocks"
+        ]
+      },
+      workflow: [
+        "1. Ingest and initialize variables and parameters",
+        "2. Evaluate conditional logic and branch boundaries",
+        "3. Execute computational statements and function calls",
+        "4. Return evaluated results or print status updates"
+      ]
+    };
+  }
+
   const summaries = {
     beginner: `Analyzed "${targetFile.fileName}" in Beginner Mode: Plain English, everyday analogies, and clear mental models for every line.`,
     intermediate: `Analyzed "${targetFile.fileName}" in Intermediate Mode: Standard developer breakdown covering data flow, APIs, and state.`,
@@ -1210,6 +1760,7 @@ function generateLocalFallbackAnalysis(
 
   return {
     summary: summaries[level],
+    codeSummary,
     lineExplanations,
     whyBuiltRationales: rationales
   };

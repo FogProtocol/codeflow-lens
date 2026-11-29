@@ -1,5 +1,7 @@
 export type AudienceLevel = 'beginner' | 'intermediate' | 'advanced';
 
+export type AIProvider = 'gemini' | 'anthropic' | 'openai' | 'openrouter';
+
 export type SupportedLanguage = 
   | 'python' 
   | 'javascript' 
@@ -29,6 +31,7 @@ export interface BlockQuery {
   id: string;
   question: string;
   answer: string;
+  provider?: string;
   isLoading?: boolean;
 }
 
@@ -55,12 +58,26 @@ export interface WhyBuiltRationale {
   analogy?: string;               // Optional real-world analogy for the architectural choice
 }
 
+export interface EfficiencyProfile {
+  timeComplexity: string;         // e.g. "O(N) Linear Time" or "O(1) Constant Time"
+  spaceComplexity: string;        // e.g. "O(1) Memory Invariant" or "O(M) Cache Size"
+  explanation: string;            // Deep explanation of runtime characteristics and bottlenecks
+  keyStrengths: string[];         // Architectural and runtime strengths
+}
+
+export interface CodeSummary {
+  overview: string;               // What this code actually does in plain terms
+  efficiency: EfficiencyProfile;  // Time, space, and runtime performance analysis
+  workflow: string[];             // Step-by-step data journey through the snippet
+}
+
 export interface FilePaneData {
   id: string;
   fileName: string;
   language: SupportedLanguage;
   content: string;
   summary?: string;
+  codeSummary?: CodeSummary;
   lineExplanations: LineByLineExplanation[];
   whyBuiltRationales: WhyBuiltRationale[];
   queries: BlockQuery[];
@@ -80,6 +97,7 @@ export interface SampleProject {
     language: SupportedLanguage;
     content: string;
     summary: Record<AudienceLevel, string>;
+    codeSummary?: Record<AudienceLevel, CodeSummary>;
     lineExplanations: Record<AudienceLevel, LineByLineExplanation[]>;
     whyBuiltRationales: Record<AudienceLevel, WhyBuiltRationale[]>;
   }[];

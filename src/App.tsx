@@ -120,6 +120,7 @@ export function App() {
         fileName,
         language,
         summary: result.summary,
+        codeSummary: result.codeSummary,
         lineExplanations: result.lineExplanations,
         whyBuiltRationales: result.whyBuiltRationales,
         isAnalyzing: false,
@@ -374,11 +375,20 @@ export function App() {
                 <button
                   onClick={() => {
                     const sampleCode = `with Extractor(logger=self.logger, error_mode=self.error_mode) as ectx:\n    if Path(scan_path).is_dir():\n        for filepath in self.walker([scan_path]):\n            self.file_stack.append(filepath)\n            yield from self.scan_and_or_extract_file(ectx, filepath)\n            self.file_stack.pop()\n    elif Path(scan_path).is_file():\n        self.file_stack.append(scan_path)\n        yield from self.scan_and_or_extract_file(ectx, scan_path)\n        self.file_stack.pop()`;
-                    handleCreatePaneWithCode(sampleCode, 'version_scanner.py');
+                    handleCreatePaneWithCode(sampleCode, 'file_walker.py');
                   }}
                   className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-purple-50 text-purple-700 hover:bg-purple-100 border border-purple-200 transition-colors"
                 >
-                  Recursive File Walker (Zero-RAM Generator)
+                  Recursive File Walker (Zero-RAM)
+                </button>
+                <button
+                  onClick={() => {
+                    const sampleCode = `self.language_checkers = valid_files\nself.language_checkers_names = self.available_language_checkers()\n\nif self.no_scan:\n    self.cve_db = None\nelse:\n    self.cve_db = CVEDB(sources=sources)\n\n@classmethod\ndef load_checkers(cls) -> dict[str, type[Checker]]:\n    """Loads CVE checkers"""\n    entrypoint_checkers = {\n        checker.name: checker.load()\n        for checker in importlib_metadata.entry_points().select(\n            group=cls.CHECKER_ENTRYPOINT\n        )\n    }\n    builtin_checkers = {\n        checker.name: checker.load() for checker in BUILTIN_CHECKERS.values()\n    }\n    all_checkers = {\n        **builtin_checkers, **entrypoint_checkers\n    }\n    return all_checkers`;
+                    handleCreatePaneWithCode(sampleCode, 'version_scanner.py');
+                  }}
+                  className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-pink-50 text-pink-700 hover:bg-pink-100 border border-pink-200 transition-colors"
+                >
+                  Plugin Registry Scanner
                 </button>
               </div>
 
@@ -409,6 +419,7 @@ export function App() {
                     onSelectAudienceLevel={handleAudienceLevelChange}
                     activeLine={activeLineNumber}
                     onLineClick={(line) => setActiveLineNumber(line)}
+                    onOpenSettings={() => setIsSettingsOpen(true)}
                   />
                 </div>
 
