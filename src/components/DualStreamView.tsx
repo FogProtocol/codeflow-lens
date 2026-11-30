@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { 
   Lightbulb, 
   MessageSquare, 
@@ -15,7 +15,14 @@ import {
   Play,
   Terminal,
   RotateCcw,
-  CheckCircle2
+  CheckCircle2,
+  Bot,
+  X,
+  ChevronLeft,
+  ChevronRight,
+  PanelRightClose,
+  PanelRightOpen,
+  MessageCircle
 } from 'lucide-react';
 import { LineByLineExplanation, WhyBuiltRationale, AudienceLevel, BlockQuery, CodeSummary } from '../types';
 import { askBlockQueryWithAI, simulateCodeRun, getStoredAIProvider } from '../services/gemini';
@@ -34,6 +41,10 @@ interface DualStreamViewProps {
   audienceLevel: AudienceLevel | null;
   onAddQuery?: (query: BlockQuery) => void;
   onOpenSettings?: () => void;
+  isCodeOnly?: boolean;
+  onToggleCodeOnly?: () => void;
+  splitRatio?: number;
+  onUpdateSplitRatio?: (ratio: number) => void;
 }
 
 export const DualStreamView: React.FC<DualStreamViewProps> = ({
@@ -50,9 +61,60 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
   audienceLevel,
   onAddQuery,
   onOpenSettings,
+  isCodeOnly = false,
+  onToggleCodeOnly,
+  splitRatio = 50,
+  onUpdateSplitRatio,
 }) => {
   const [hoveredLineId, setHoveredLineId] = useState<string | null>(null);
   const [activeLineId, setActiveLineId] = useState<string | null>(null);
+
+  // Resizable split ratio between code and explanation
+  const [internalSplitRatio, setInternalSplitRatio] = useState<number>(splitRatio || 50);
+  const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+
+  // Floating AI Chatbot state
+  const [isChatbotOpen, setIsChatbotOpen] = useState(false);
+  const [chatInput, setChatInput] = useState('');
+  const chatEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (splitRatio !== undefined) {
+      setInternalSplitRatio(splitRatio);
+    }
+  }, [splitRatio]);
+
+  useEffect(() => {
+    if (isChatbotOpen && chatEndRef.current) {
+      chatEndRef.current.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [isChatbotOpen, queries]);
+
+  const handleStartSplitResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setIsDraggingSplit(true);
+
+    const startX = e.clientX;
+    const initialRatio = internalSplitRatio;
+    const containerWidth = splitContainerRef.current?.getBoundingClientRect().width || 800;
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const deltaX = moveEvent.clientX - startX;
+      const newRatio = Math.min(80, Math.max(20, Math.round(initialRatio + (deltaX / containerWidth) * 100)));
+      setInternalSplitRatio(newRatio);
+      onUpdateSplitRatio?.(newRatio);
+    };
+
+    const handleMouseUp = () => {
+      setIsDraggingSplit(false);
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+  };
 
   // In-card query input state
   const [questionInput, setQuestionInput] = useState('');
@@ -224,13 +286,34 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 bg-white h-full overflow-hidden">
+    <div 
+      ref={splitContainerRef}
+      className={`flex flex-col lg:flex-row bg-white h-full overflow-hidden relative ${
+        isDraggingSplit ? 'select-none cursor-col-resize' : ''
+      }`}
+    >
       
       {/* ================= LEFT COLUMN: CODE STREAM ================= */}
       <div 
         ref={codeContainerRef}
-        className="h-full overflow-y-auto overflow-x-auto p-4 bg-slate-50/60 font-mono text-xs selection:bg-blue-100 scroll-smooth"
+        style={{ width: isCodeOnly ? '100%' : `${internalSplitRatio}%` }}
+        className="h-full overflow-y-auto overflow-x-auto p-4 bg-slate-50/60 font-mono text-xs selection:bg-blue-100 scroll-smooth relative transition-[width] duration-75 shrink-0"
       >
+        {/* Floating pill inside code frame when in code-only mode to restore explanations */}
+        {isCodeOnly && (
+          <div className="sticky top-2 float-right z-20 mb-2">
+            <button
+              type="button"
+              onClick={onToggleCodeOnly}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 shadow-xs font-semibold text-xs transition-colors cursor-pointer"
+              title="Restore side-by-side line explanations"
+            >
+              <PanelRightOpen className="w-3.5 h-3.5 text-blue-600" />
+              <span>Show Explanations (Split View)</span>
+            </button>
+          </div>
+        )}
+
         {/* Generous bottom padding so even the last lines can easily be centered in the viewport */}
         <div className="min-w-max pb-[50vh]">
           {lines.map((lineText, idx) => {
@@ -283,11 +366,37 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
         </div>
       </div>
 
+      {/* ================= DRAGGABLE RESIZE DIVIDER ================= */}
+      {!isCodeOnly && (
+        <div
+          onMouseDown={handleStartSplitResize}
+          className={`hidden lg:flex w-2.5 hover:w-3.5 active:w-3.5 h-full cursor-col-resize bg-slate-200/90 hover:bg-blue-500 active:bg-blue-600 transition-colors flex-col items-center justify-center shrink-0 z-20 group select-none relative ${
+            isDraggingSplit ? 'bg-blue-600 w-3.5' : ''
+          }`}
+          title="Drag left or right to adjust frame size between code and explanation"
+        >
+          <div className="w-1 h-8 rounded-full bg-slate-400 group-hover:bg-white group-active:bg-white transition-colors" />
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCodeOnly?.();
+            }}
+            className="mt-2 p-0.5 rounded-full bg-white hover:bg-blue-50 text-slate-500 hover:text-blue-700 border border-slate-300 shadow-2xs opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+            title="Collapse explanations (Code Only view)"
+          >
+            <ChevronRight className="w-3 h-3" />
+          </button>
+        </div>
+      )}
+
       {/* ================= RIGHT COLUMN: LINE-BY-LINE EXPLANATIONS ================= */}
-      <div 
-        ref={cardsContainerRef}
-        className="h-full overflow-y-auto p-4 bg-white space-y-3 scroll-smooth"
-      >
+      {!isCodeOnly && (
+        <div 
+          ref={cardsContainerRef}
+          style={{ width: `${100 - internalSplitRatio}%` }}
+          className="h-full overflow-y-auto p-4 bg-white space-y-3 scroll-smooth shrink-0 transition-[width] duration-75 relative"
+        >
         {lineExplanations.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-64 text-center p-6 text-slate-500">
             <HelpCircle className="w-10 h-10 mb-2 text-slate-300" />
@@ -890,6 +999,197 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
           </div>
         )}
       </div>
+      )}
+
+      {/* ================= FLOATING AI ASSISTANT CHATBOT DRAWER / WIDGET ================= */}
+      {!isChatbotOpen ? (
+        <button
+          type="button"
+          onClick={() => setIsChatbotOpen(true)}
+          className="fixed md:absolute bottom-5 right-5 z-40 flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-800 text-white rounded-full shadow-xl hover:shadow-2xl transition-all transform hover:-translate-y-0.5 active:translate-y-0 border border-blue-400/40 backdrop-blur-md group cursor-pointer"
+          title="Open AI Codeflow Chatbot — Ask doubts anywhere without scrolling!"
+        >
+          <div className="relative">
+            <Bot className="w-4 h-4 text-white group-hover:rotate-12 transition-transform" />
+            <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+          </div>
+          <span className="text-xs font-bold tracking-tight">
+            {activeLineHighlight ? `Ask AI (Line ${activeLineHighlight})` : 'Ask AI Chatbot'}
+          </span>
+          {queries && queries.length > 0 && (
+            <span className="text-[10px] bg-white/25 text-white px-1.5 py-0.2 rounded-full font-bold">
+              {queries.length}
+            </span>
+          )}
+        </button>
+      ) : (
+        <div className="fixed md:absolute bottom-4 right-4 z-40 w-[390px] max-w-[calc(100vw-32px)] h-[510px] max-h-[82vh] flex flex-col bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in slide-in-from-bottom-4 duration-200">
+          {/* Chatbot Header */}
+          <div className="flex items-center justify-between px-4 py-3 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white border-b border-slate-800 shrink-0">
+            <div className="flex items-center gap-2">
+              <div className="p-1.5 rounded-lg bg-blue-500/20 text-blue-300 border border-blue-400/30">
+                <Bot className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-xs font-bold flex items-center gap-1.5">
+                  <span>CodeFlow AI Assistant</span>
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                </div>
+                <div className="text-[10px] text-slate-400 flex items-center gap-1">
+                  <span>Model: {getStoredAIProvider() === 'anthropic' ? 'Claude 3.5 Sonnet' : getStoredAIProvider() === 'openai' ? 'GPT-4o' : getStoredAIProvider() === 'openrouter' ? 'OpenRouter' : 'Gemini Flash'}</span>
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="text-blue-300 hover:text-white underline cursor-pointer"
+                  >
+                    (settings)
+                  </button>
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsChatbotOpen(false)}
+              className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
+              title="Minimize Chatbot"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Focused Line Context Indicator */}
+          {activeLineHighlight && (
+            <div className="px-3.5 py-1.5 bg-blue-50/90 border-b border-blue-100 flex items-center justify-between text-[11px] text-blue-900 shrink-0">
+              <div className="flex items-center gap-1.5 truncate">
+                <span className="font-bold text-blue-700">📍 Line {activeLineHighlight}:</span>
+                <span className="font-mono text-slate-600 truncate max-w-[190px]">
+                  {lines[activeLineHighlight - 1]?.trim() || `Line ${activeLineHighlight}`}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleAskQuestion(`Explain Line ${activeLineHighlight} in detail and why it was written this way`)}
+                className="text-[10px] text-blue-600 hover:text-blue-800 font-bold underline shrink-0 cursor-pointer"
+              >
+                Explain this
+              </button>
+            </div>
+          )}
+
+          {/* Chat Message Stream */}
+          <div className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-slate-50/60">
+            {(!queries || queries.length === 0) ? (
+              <div className="h-full flex flex-col items-center justify-center text-center p-3 space-y-3">
+                <div className="p-3 rounded-2xl bg-blue-100 text-blue-700">
+                  <Sparkles className="w-6 h-6 text-blue-600 animate-bounce" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold text-slate-900">Ask Anything Without Scrolling!</h4>
+                  <p className="text-[11px] text-slate-500 mt-1 max-w-[260px]">
+                    Ask about any line, computational complexity, test custom inputs, or clarify confusing syntax on the fly.
+                  </p>
+                </div>
+                {/* Starter Suggestions */}
+                <div className="w-full space-y-1.5 pt-1 text-left">
+                  <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Quick Prompts:</div>
+                  <button
+                    type="button"
+                    onClick={() => handleAskQuestion("What does this code do in plain English?")}
+                    className="w-full text-left text-[11px] p-2 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-slate-700 transition-colors shadow-2xs font-medium cursor-pointer"
+                  >
+                    💬 What does this code do in plain English?
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAskQuestion("How efficient is this code and what is its Big-O complexity?")}
+                    className="w-full text-left text-[11px] p-2 rounded-xl bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-slate-700 transition-colors shadow-2xs font-medium flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Zap className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>How efficient is this code (Big-O)?</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAskQuestion("What packages or libraries are used here?")}
+                    className="w-full text-left text-[11px] p-2 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-slate-700 transition-colors shadow-2xs font-medium cursor-pointer"
+                  >
+                    📦 What packages or libraries are used?
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {queries.map((q) => (
+                  <div key={q.id} className="space-y-1.5">
+                    {/* User Question */}
+                    <div className="flex justify-end">
+                      <div className="max-w-[85%] bg-blue-600 text-white rounded-2xl rounded-tr-xs px-3 py-2 text-xs font-medium shadow-xs">
+                        {q.question}
+                      </div>
+                    </div>
+                    {/* AI Answer */}
+                    <div className="flex justify-start">
+                      <div className="max-w-[92%] bg-white border border-slate-200 rounded-2xl rounded-tl-xs p-3 text-xs text-slate-800 shadow-2xs space-y-1.5">
+                        <div className="leading-relaxed whitespace-pre-line font-sans">
+                          {q.answer}
+                        </div>
+                        {q.provider && (
+                          <div className="text-[9px] font-mono font-semibold text-slate-400 pt-1 border-t border-slate-100 flex items-center gap-1">
+                            <CheckCircle2 className="w-2.5 h-2.5 text-emerald-500" />
+                            <span>Generated by {q.provider}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                {isAsking && (
+                  <div className="flex justify-start">
+                    <div className="bg-white border border-slate-200 rounded-2xl rounded-tl-xs p-3 text-xs text-slate-500 shadow-2xs flex items-center gap-2">
+                      <Sparkles className="w-3.5 h-3.5 text-blue-600 animate-spin" />
+                      <span>Thinking with AI mentor...</span>
+                    </div>
+                  </div>
+                )}
+                <div ref={chatEndRef} />
+              </div>
+            )}
+          </div>
+
+          {/* Chatbot Input Footer */}
+          <div className="p-2.5 bg-white border-t border-slate-200 flex items-center gap-1.5 shrink-0">
+            <input
+              type="text"
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (chatInput.trim()) {
+                    handleAskQuestion(chatInput);
+                    setChatInput('');
+                  }
+                }
+              }}
+              placeholder={activeLineHighlight ? `Ask about Line ${activeLineHighlight}...` : "Ask any doubt about this code..."}
+              className="flex-1 px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+            />
+            <button
+              type="button"
+              disabled={isAsking || !chatInput.trim()}
+              onClick={() => {
+                if (chatInput.trim()) {
+                  handleAskQuestion(chatInput);
+                  setChatInput('');
+                }
+              }}
+              className="p-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white rounded-xl transition-colors shadow-2xs cursor-pointer"
+              title="Send Question"
+            >
+              <Send className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
     </div>
   );

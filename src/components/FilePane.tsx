@@ -6,7 +6,9 @@ import {
   AlertTriangle,
   Sparkles,
   Code,
-  Layers
+  Layers,
+  PanelRightClose,
+  PanelRightOpen
 } from 'lucide-react';
 import { FilePaneData, SupportedLanguage, AudienceLevel, BlockQuery } from '../types';
 import { DualStreamView } from './DualStreamView';
@@ -174,17 +176,42 @@ export const FilePane: React.FC<FilePaneProps> = ({
         <div className="flex items-center gap-1.5">
           {/* Edit / Paste Code Toggle button if already in view mode */}
           {!isInputMode && (
-            <button
-              onClick={() => {
-                setDraftCode(pane.content);
-                onUpdatePane({ isEditingCode: true });
-              }}
-              className="flex items-center gap-1 px-2.5 py-1 text-xs text-blue-700 hover:text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors border border-blue-200 shadow-2xs font-semibold"
-              title="Edit or paste new code into this split pane"
-            >
-              <Code className="w-3.5 h-3.5 text-blue-600" />
-              <span>Edit / Paste Code</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => onUpdatePane({ isCodeOnly: !pane.isCodeOnly })}
+                className={`flex items-center gap-1 px-2.5 py-1 text-xs rounded-lg transition-colors border shadow-2xs font-semibold ${
+                  pane.isCodeOnly
+                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
+                    : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'
+                }`}
+                title={pane.isCodeOnly ? "Show line-by-line explanations alongside code" : "Hide explanations and expand code to full width (ideal for side-by-side comparison)"}
+              >
+                {pane.isCodeOnly ? (
+                  <>
+                    <PanelRightOpen className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Show Explanations</span>
+                  </>
+                ) : (
+                  <>
+                    <PanelRightClose className="w-3.5 h-3.5 text-slate-600" />
+                    <span>Code Only</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                onClick={() => {
+                  setDraftCode(pane.content);
+                  onUpdatePane({ isEditingCode: true });
+                }}
+                className="flex items-center gap-1 px-2.5 py-1 text-xs text-blue-700 hover:text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors border border-blue-200 shadow-2xs font-semibold"
+                title="Edit or paste new code into this split pane"
+              >
+                <Code className="w-3.5 h-3.5 text-blue-600" />
+                <span>Edit / Paste Code</span>
+              </button>
+            </>
           )}
 
           <input
@@ -410,6 +437,10 @@ export const FilePane: React.FC<FilePaneProps> = ({
             audienceLevel={audienceLevel}
             onAddQuery={handleAddQuery}
             onOpenSettings={onOpenSettings}
+            isCodeOnly={pane.isCodeOnly}
+            onToggleCodeOnly={() => onUpdatePane({ isCodeOnly: !pane.isCodeOnly })}
+            splitRatio={pane.splitRatio}
+            onUpdateSplitRatio={(ratio) => onUpdatePane({ splitRatio: ratio })}
           />
         </div>
       )}

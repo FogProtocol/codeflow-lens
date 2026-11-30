@@ -83,6 +83,8 @@ export interface FilePaneData {
   queries: BlockQuery[];
   isAnalyzing: boolean;
   isEditingCode?: boolean;
+  isCodeOnly?: boolean;
+  splitRatio?: number;
   error?: string;
 }
 
