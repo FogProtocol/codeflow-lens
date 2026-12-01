@@ -8,7 +8,8 @@ import {
   Code,
   Layers,
   PanelRightClose,
-  PanelRightOpen
+  PanelRightOpen,
+  Bot
 } from 'lucide-react';
 import { FilePaneData, SupportedLanguage, AudienceLevel, BlockQuery } from '../types';
 import { DualStreamView } from './DualStreamView';
@@ -83,6 +84,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [draftCode, setDraftCode] = useState(pane.content || '');
+  const [isChatbotOpen, setIsChatbotOpen] = useState(false);
 
   // Keep draftCode synced with pane content if updated from outside
   useEffect(() => {
@@ -177,6 +179,27 @@ export const FilePane: React.FC<FilePaneProps> = ({
           {/* Edit / Paste Code Toggle button if already in view mode */}
           {!isInputMode && (
             <>
+              <button
+                type="button"
+                onClick={() => setIsChatbotOpen(prev => !prev)}
+                className={`flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg transition-all border shadow-2xs font-semibold cursor-pointer ${
+                  isChatbotOpen
+                    ? 'bg-indigo-600 text-white border-indigo-700'
+                    : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+                }`}
+                title="Open AI Codeflow Chatbot to ask doubts instantly"
+              >
+                <Bot className={`w-3.5 h-3.5 ${isChatbotOpen ? 'text-white' : 'text-indigo-600'}`} />
+                <span>{isChatbotOpen ? 'Close AI Chat' : 'Ask AI Chat'}</span>
+                {pane.queries.length > 0 && (
+                  <span className={`text-[10px] px-1.5 rounded-full font-bold ${
+                    isChatbotOpen ? 'bg-white/25 text-white' : 'bg-indigo-200/80 text-indigo-900'
+                  }`}>
+                    {pane.queries.length}
+                  </span>
+                )}
+              </button>
+
               <button
                 type="button"
                 onClick={() => onUpdatePane({ isCodeOnly: !pane.isCodeOnly })}
@@ -441,6 +464,8 @@ export const FilePane: React.FC<FilePaneProps> = ({
             onToggleCodeOnly={() => onUpdatePane({ isCodeOnly: !pane.isCodeOnly })}
             splitRatio={pane.splitRatio}
             onUpdateSplitRatio={(ratio) => onUpdatePane({ splitRatio: ratio })}
+            isChatbotOpen={isChatbotOpen}
+            onToggleChatbot={() => setIsChatbotOpen(prev => !prev)}
           />
         </div>
       )}

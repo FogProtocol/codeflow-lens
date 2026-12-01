@@ -45,6 +45,8 @@ interface DualStreamViewProps {
   onToggleCodeOnly?: () => void;
   splitRatio?: number;
   onUpdateSplitRatio?: (ratio: number) => void;
+  isChatbotOpen?: boolean;
+  onToggleChatbot?: () => void;
 }
 
 export const DualStreamView: React.FC<DualStreamViewProps> = ({
@@ -65,6 +67,8 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
   onToggleCodeOnly,
   splitRatio = 50,
   onUpdateSplitRatio,
+  isChatbotOpen: isChatbotOpenProp,
+  onToggleChatbot,
 }) => {
   const [hoveredLineId, setHoveredLineId] = useState<string | null>(null);
   const [activeLineId, setActiveLineId] = useState<string | null>(null);
@@ -74,8 +78,16 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
   const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
   const splitContainerRef = useRef<HTMLDivElement>(null);
 
-  // Floating AI Chatbot state
-  const [isChatbotOpen, setIsChatbotOpen] = useState(false);
+  // Floating AI Chatbot state (controlled if parent passes prop, otherwise internal)
+  const [internalChatbotOpen, setInternalChatbotOpen] = useState(false);
+  const isChatbotOpen = isChatbotOpenProp !== undefined ? isChatbotOpenProp : internalChatbotOpen;
+  const handleToggleChatbot = () => {
+    if (onToggleChatbot) {
+      onToggleChatbot();
+    } else {
+      setInternalChatbotOpen(prev => !prev);
+    }
+  };
   const [chatInput, setChatInput] = useState('');
   const chatEndRef = useRef<HTMLDivElement>(null);
 
@@ -435,6 +447,19 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
                 >
                   <Play className="w-3 h-3 text-emerald-600" />
                   <span>{isRunningConsoleOpen ? 'Close Runner' : '⚡ Run & Test Code'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleChatbot}
+                  className={`text-[10px] lowercase tracking-normal font-semibold px-2 py-0.5 rounded-full transition-all flex items-center gap-1 cursor-pointer shadow-2xs ${
+                    isChatbotOpen
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200'
+                  }`}
+                  title="Ask AI Chatbot about any line without scrolling down"
+                >
+                  <Bot className={`w-3 h-3 ${isChatbotOpen ? 'text-white' : 'text-blue-600'}`} />
+                  <span>{isChatbotOpen ? 'Close AI Chat' : 'Ask AI Chat'}</span>
                 </button>
               </div>
               {audienceLevel && (
@@ -1001,12 +1026,12 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
       </div>
       )}
 
-      {/* ================= FLOATING AI ASSISTANT CHATBOT DRAWER / WIDGET ================= */}
+      {/* ================= FLOATING AI ASSISTANT CHATBOT DRAWER / WIDGET (BOTTOM-LEFT: CLEAR OF HOSTING BADGES) ================= */}
       {!isChatbotOpen ? (
         <button
           type="button"
-          onClick={() => setIsChatbotOpen(true)}
-          className="fixed md:absolute bottom-5 right-5 z-40 flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-800 text-white rounded-full shadow-xl hover:shadow-2xl transition-all transform hover:-translate-y-0.5 active:translate-y-0 border border-blue-400/40 backdrop-blur-md group cursor-pointer"
+          onClick={handleToggleChatbot}
+          className="absolute bottom-5 left-5 z-40 flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-800 text-white rounded-full shadow-xl hover:shadow-2xl transition-all transform hover:-translate-y-0.5 active:translate-y-0 border border-blue-400/40 backdrop-blur-md group cursor-pointer"
           title="Open AI Codeflow Chatbot — Ask doubts anywhere without scrolling!"
         >
           <div className="relative">
@@ -1023,7 +1048,7 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
           )}
         </button>
       ) : (
-        <div className="fixed md:absolute bottom-4 right-4 z-40 w-[390px] max-w-[calc(100vw-32px)] h-[510px] max-h-[82vh] flex flex-col bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in slide-in-from-bottom-4 duration-200">
+        <div className="absolute bottom-5 left-5 z-40 w-[390px] max-w-[calc(100%-2.5rem)] h-[490px] max-h-[calc(100%-2.5rem)] flex flex-col bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in slide-in-from-bottom-4 duration-200">
           {/* Chatbot Header */}
           <div className="flex items-center justify-between px-4 py-3 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white border-b border-slate-800 shrink-0">
             <div className="flex items-center gap-2">
@@ -1049,7 +1074,7 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => setIsChatbotOpen(false)}
+              onClick={handleToggleChatbot}
               className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
               title="Minimize Chatbot"
             >
