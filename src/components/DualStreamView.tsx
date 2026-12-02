@@ -22,6 +22,12 @@ import {
   ChevronRight,
   PanelRightClose,
   PanelRightOpen,
+  PanelRight,
+  PanelBottom,
+  Move,
+  Maximize2,
+  Minimize2,
+  GripHorizontal,
   MessageCircle
 } from 'lucide-react';
 import { LineByLineExplanation, WhyBuiltRationale, AudienceLevel, BlockQuery, CodeSummary } from '../types';
@@ -90,6 +96,149 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
   };
   const [chatInput, setChatInput] = useState('');
   const chatEndRef = useRef<HTMLDivElement>(null);
+
+  // Chatbot Window Positioning & Resizing State ('dock-right' | 'dock-bottom' | 'float')
+  // Defaults to 'dock-right' so it NEVER masks the code or explanation behind it!
+  const [chatMode, setChatMode] = useState<'dock-right' | 'dock-bottom' | 'float'>('dock-right');
+  const [chatDockWidth, setChatDockWidth] = useState<number>(430);
+  const [chatDockHeight, setChatDockHeight] = useState<number>(340);
+  const [floatPos, setFloatPos] = useState<{ x: number; y: number }>(() => ({
+    x: typeof window !== 'undefined' ? Math.max(24, Math.round((window.innerWidth - 520) / 2)) : 120,
+    y: typeof window !== 'undefined' ? Math.max(76, Math.round((window.innerHeight - 600) / 2)) : 90,
+  }));
+  const [floatSize, setFloatSize] = useState<{ width: number; height: number }>({
+    width: 520,
+    height: 600,
+  });
+  const [isMaximizedFloat, setIsMaximizedFloat] = useState(false);
+  const [isDraggingChat, setIsDraggingChat] = useState(false);
+  const [isResizingChat, setIsResizingChat] = useState(false);
+  const outerContainerRef = useRef<HTMLDivElement>(null);
+
+  const handleDockWidthResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setIsResizingChat(true);
+    const startX = e.clientX;
+    const initialWidth = chatDockWidth;
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const deltaX = startX - moveEvent.clientX; // dragging left widens right dock
+      const maxAllowed = Math.min(760, (outerContainerRef.current?.getBoundingClientRect().width || 1100) - 260);
+      setChatDockWidth(Math.min(maxAllowed, Math.max(300, initialWidth + deltaX)));
+    };
+
+    const handleMouseUp = () => {
+      setIsResizingChat(false);
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+  };
+
+  const handleDockHeightResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setIsResizingChat(true);
+    const startY = e.clientY;
+    const initialHeight = chatDockHeight;
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const deltaY = startY - moveEvent.clientY; // dragging up raises bottom dock
+      const maxAllowed = Math.min(620, (outerContainerRef.current?.getBoundingClientRect().height || 800) - 180);
+      setChatDockHeight(Math.min(maxAllowed, Math.max(220, initialHeight + deltaY)));
+    };
+
+    const handleMouseUp = () => {
+      setIsResizingChat(false);
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+  };
+
+  const handleChatHeaderDragStart = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.preventDefault();
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initialMode = chatMode;
+    const currentX = floatPos.x;
+    const currentY = floatPos.y;
+    let poppedOut = initialMode === 'float';
+
+    if (poppedOut) {
+      setIsDraggingChat(true);
+    }
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+
+      // If docked and user drags header > 6px, automatically pop out into Free Float mode at cursor!
+      if (!poppedOut && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
+        poppedOut = true;
+        setIsDraggingChat(true);
+        setChatMode('float');
+        setIsMaximizedFloat(false);
+      }
+
+      if (poppedOut) {
+        const winW = window.innerWidth;
+        const winH = window.innerHeight;
+        const boxW = isMaximizedFloat ? winW - 48 : floatSize.width;
+        const originX = initialMode === 'float' ? currentX : Math.max(16, moveEvent.clientX - Math.round(boxW / 2));
+        const originY = initialMode === 'float' ? currentY : Math.max(16, moveEvent.clientY - 22);
+
+        const nextX = initialMode === 'float' ? originX + dx : originX;
+        const nextY = initialMode === 'float' ? originY + dy : originY;
+
+        setFloatPos({
+          x: Math.min(winW - 120, Math.max(12, nextX)),
+          y: Math.min(winH - 80, Math.max(12, nextY)),
+        });
+      }
+    };
+
+    const handleMouseUp = () => {
+      setIsDraggingChat(false);
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+  };
+
+  const handleFloatResizeStart = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsResizingChat(true);
+    setIsMaximizedFloat(false);
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initialW = floatSize.width;
+    const initialH = floatSize.height;
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const nextW = Math.min(window.innerWidth - floatPos.x - 16, Math.max(340, initialW + (moveEvent.clientX - startX)));
+      const nextH = Math.min(window.innerHeight - floatPos.y - 16, Math.max(320, initialH + (moveEvent.clientY - startY)));
+      setFloatSize({ width: nextW, height: nextH });
+    };
+
+    const handleMouseUp = () => {
+      setIsResizingChat(false);
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+  };
 
   useEffect(() => {
     if (splitRatio !== undefined) {
@@ -297,19 +446,271 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
     }
   };
 
+  const renderChatbotInner = () => (
+    <>
+      {/* Chatbot Header (Draggable to pop out & place anywhere!) */}
+      <div
+        onMouseDown={handleChatHeaderDragStart}
+        className="flex items-center justify-between px-3.5 py-2.5 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white border-b border-slate-800 shrink-0 cursor-move select-none"
+        title="Drag header to move anywhere in window"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="p-1.5 rounded-lg bg-blue-500/20 text-blue-300 border border-blue-400/30 shrink-0">
+            <Bot className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-bold flex items-center gap-1.5 truncate">
+              <span>CodeFlow AI Assistant</span>
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+            </div>
+            <div className="text-[10px] text-slate-400 flex items-center gap-1 truncate">
+              <span>{getStoredAIProvider() === 'anthropic' ? 'Claude 3.5 Sonnet' : getStoredAIProvider() === 'openai' ? 'GPT-4o' : getStoredAIProvider() === 'openrouter' ? 'OpenRouter' : 'Gemini Flash'}</span>
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="text-blue-300 hover:text-white underline cursor-pointer"
+              >
+                (settings)
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Position & Size Mode Switcher */}
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setChatMode('dock-right')}
+            className={`p-1 rounded-md transition-colors cursor-pointer ${
+              chatMode === 'dock-right'
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-400 hover:text-white hover:bg-white/10'
+            }`}
+            title="Dock Right Side (No code overlap)"
+          >
+            <PanelRight className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setChatMode('dock-bottom')}
+            className={`p-1 rounded-md transition-colors cursor-pointer ${
+              chatMode === 'dock-bottom'
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-400 hover:text-white hover:bg-white/10'
+            }`}
+            title="Dock Bottom (No code overlap)"
+          >
+            <PanelBottom className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setChatMode('float');
+              setIsMaximizedFloat(false);
+            }}
+            className={`p-1 rounded-md transition-colors cursor-pointer ${
+              chatMode === 'float'
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-400 hover:text-white hover:bg-white/10'
+            }`}
+            title="Free Float Mode — Drag anywhere & resize freely"
+          >
+            <Move className="w-3.5 h-3.5" />
+          </button>
+          {chatMode === 'float' && (
+            <button
+              type="button"
+              onClick={() => setIsMaximizedFloat(prev => !prev)}
+              className="p-1 text-slate-400 hover:text-white rounded-md hover:bg-white/10 transition-colors cursor-pointer"
+              title={isMaximizedFloat ? "Restore Size" : "Expand Larger"}
+            >
+              {isMaximizedFloat ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleToggleChatbot}
+            className="p-1 text-slate-400 hover:text-red-300 rounded-md hover:bg-white/10 transition-colors cursor-pointer ml-0.5"
+            title="Minimize Chatbot"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Focused Line Context Indicator */}
+      {activeLineHighlight && (
+        <div className="px-3.5 py-1.5 bg-blue-50/90 border-b border-blue-100 flex items-center justify-between text-[11px] text-blue-900 shrink-0">
+          <div className="flex items-center gap-1.5 truncate">
+            <span className="font-bold text-blue-700">📍 Line {activeLineHighlight}:</span>
+            <span className="font-mono text-slate-600 truncate max-w-[210px]">
+              {lines[activeLineHighlight - 1]?.trim() || `Line ${activeLineHighlight}`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleAskQuestion(`Explain Line ${activeLineHighlight} in detail and why it was written this way`)}
+            className="text-[10px] text-blue-600 hover:text-blue-800 font-bold underline shrink-0 cursor-pointer"
+          >
+            Explain this
+          </button>
+        </div>
+      )}
+
+      {/* Chat Message Stream */}
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-slate-50/60">
+        {(!queries || queries.length === 0) ? (
+          <div className="h-full flex flex-col items-center justify-center text-center p-4 space-y-3">
+            <div className="p-3 rounded-2xl bg-blue-100 text-blue-700">
+              <Sparkles className="w-6 h-6 text-blue-600" />
+            </div>
+            <div>
+              <h4 className="text-xs font-bold text-slate-900">Side-by-Side AI Mentor (Zero Overlap)</h4>
+              <p className="text-[11px] text-slate-500 mt-1 max-w-[300px]">
+                Read code & explanations undisturbed while asking questions, or drag the dark title bar to place this window anywhere!
+              </p>
+            </div>
+            {/* Starter Suggestions */}
+            <div className="w-full max-w-[340px] space-y-1.5 pt-1 text-left">
+              <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Quick Prompts:</div>
+              <button
+                type="button"
+                onClick={() => handleAskQuestion("What does this code do in plain English?")}
+                className="w-full text-left text-[11px] p-2.5 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-slate-700 transition-colors shadow-2xs font-medium cursor-pointer"
+              >
+                💬 What does this code do in plain English?
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAskQuestion("How efficient is this code and what is its Big-O complexity?")}
+                className="w-full text-left text-[11px] p-2.5 rounded-xl bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-slate-700 transition-colors shadow-2xs font-medium flex items-center gap-1.5 cursor-pointer"
+              >
+                <Zap className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>How efficient is this code (Big-O)?</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAskQuestion("What packages or libraries are used here?")}
+                className="w-full text-left text-[11px] p-2.5 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-slate-700 transition-colors shadow-2xs font-medium cursor-pointer"
+              >
+                📦 What packages or libraries are used?
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {queries.map((q) => (
+              <div key={q.id} className="space-y-1.5">
+                {/* User Question */}
+                <div className="flex justify-end">
+                  <div className="max-w-[85%] bg-blue-600 text-white rounded-2xl rounded-tr-xs px-3 py-2 text-xs font-medium shadow-xs">
+                    {q.question}
+                  </div>
+                </div>
+                {/* AI Answer */}
+                <div className="flex justify-start">
+                  <div className="max-w-[94%] bg-white border border-slate-200 rounded-2xl rounded-tl-xs p-3 text-xs text-slate-800 shadow-2xs space-y-1.5">
+                    <div className="leading-relaxed whitespace-pre-line font-sans">
+                      {q.answer}
+                    </div>
+                    {q.provider && (
+                      <div className="text-[9px] font-mono font-semibold text-slate-400 pt-1 border-t border-slate-100 flex items-center gap-1">
+                        <CheckCircle2 className="w-2.5 h-2.5 text-emerald-500" />
+                        <span>Generated by {q.provider}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+            {isAsking && (
+              <div className="flex justify-start">
+                <div className="bg-white border border-slate-200 rounded-2xl rounded-tl-xs p-3 text-xs text-slate-500 shadow-2xs flex items-center gap-2">
+                  <Sparkles className="w-3.5 h-3.5 text-blue-600 animate-spin" />
+                  <span>Thinking with AI mentor...</span>
+                </div>
+              </div>
+            )}
+            <div ref={chatEndRef} />
+          </div>
+        )}
+      </div>
+
+      {/* Chatbot Input Footer (extra bottom margin when docked right/bottom keeps input above Netlify badge) */}
+      <div className={`p-3 bg-white border-t border-slate-200 shrink-0 ${chatMode === 'dock-right' || chatMode === 'dock-bottom' ? 'pb-11 lg:pb-12' : ''}`}>
+        <div className="flex items-center gap-1.5">
+          <input
+            type="text"
+            value={chatInput}
+            onChange={(e) => setChatInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                if (chatInput.trim()) {
+                  handleAskQuestion(chatInput);
+                  setChatInput('');
+                }
+              }
+            }}
+            placeholder={activeLineHighlight ? `Ask about Line ${activeLineHighlight}...` : "Ask any doubt about this code..."}
+            className="flex-1 px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+          />
+          <button
+            type="button"
+            disabled={isAsking || !chatInput.trim()}
+            onClick={() => {
+              if (chatInput.trim()) {
+                handleAskQuestion(chatInput);
+                setChatInput('');
+              }
+            }}
+            className="px-3 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white rounded-xl transition-colors shadow-2xs cursor-pointer flex items-center gap-1 text-xs font-bold"
+            title="Send Question"
+          >
+            <Send className="w-3.5 h-3.5" />
+            <span>Ask</span>
+          </button>
+        </div>
+        <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-400 px-0.5">
+          <span>Drag header to float anywhere • Use dock buttons to pin side/bottom</span>
+        </div>
+      </div>
+
+      {/* Bottom-Right Resize Grip for Float Mode */}
+      {chatMode === 'float' && !isMaximizedFloat && (
+        <div
+          onMouseDown={handleFloatResizeStart}
+          className="absolute bottom-0 right-0 w-5 h-5 cursor-nwse-resize flex items-end justify-end p-1 text-slate-400 hover:text-blue-600 z-20"
+          title="Drag corner to resize chatbot window"
+        >
+          <svg className="w-3 h-3" viewBox="0 0 12 12" fill="currentColor">
+            <path d="M10 2L2 10H4L10 4V2ZM10 6L6 10H8L10 8V6Z" />
+          </svg>
+        </div>
+      )}
+    </>
+  );
+
   return (
-    <div 
-      ref={splitContainerRef}
-      className={`flex flex-col lg:flex-row bg-white h-full overflow-hidden relative ${
-        isDraggingSplit ? 'select-none cursor-col-resize' : ''
+    <div
+      ref={outerContainerRef}
+      className={`flex ${isChatbotOpen && chatMode === 'dock-bottom' ? 'flex-col' : 'flex-row'} bg-white h-full w-full overflow-hidden relative ${
+        isDraggingSplit || isDraggingChat || isResizingChat ? 'select-none' : ''
       }`}
     >
+      {/* ================= PRIMARY WORKSPACE: CODE + EXPLANATIONS ================= */}
+      <div 
+        ref={splitContainerRef}
+        className={`flex-1 min-w-0 min-h-0 flex flex-col lg:flex-row bg-white overflow-hidden relative ${
+          isDraggingSplit ? 'cursor-col-resize' : ''
+        }`}
+      >
       
       {/* ================= LEFT COLUMN: CODE STREAM ================= */}
       <div 
         ref={codeContainerRef}
-        style={{ width: isCodeOnly ? '100%' : `${internalSplitRatio}%` }}
-        className="h-full overflow-y-auto overflow-x-auto p-4 bg-slate-50/60 font-mono text-xs selection:bg-blue-100 scroll-smooth relative transition-[width] duration-75 shrink-0"
+        style={{ '--code-split': isCodeOnly ? '100%' : `${internalSplitRatio}%` } as React.CSSProperties}
+        className="w-full lg:w-[var(--code-split)] h-full overflow-y-auto overflow-x-auto p-4 bg-slate-50/60 font-mono text-xs selection:bg-blue-100 scroll-smooth relative transition-[width] duration-75 shrink-0"
       >
         {/* Floating pill inside code frame when in code-only mode to restore explanations */}
         {isCodeOnly && (
@@ -406,8 +807,7 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
       {!isCodeOnly && (
         <div 
           ref={cardsContainerRef}
-          style={{ width: `${100 - internalSplitRatio}%` }}
-          className="h-full overflow-y-auto p-4 bg-white space-y-3 scroll-smooth shrink-0 transition-[width] duration-75 relative"
+          className="flex-1 min-w-0 h-full overflow-y-auto p-4 bg-white space-y-3 scroll-smooth relative"
         >
         {lineExplanations.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-64 text-center p-6 text-slate-500">
@@ -1025,14 +1425,54 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
         )}
       </div>
       )}
+      </div>
+      {/* End PRIMARY WORKSPACE */}
 
-      {/* ================= FLOATING AI ASSISTANT CHATBOT DRAWER / WIDGET (BOTTOM-LEFT: CLEAR OF HOSTING BADGES) ================= */}
-      {!isChatbotOpen ? (
+      {/* ================= DOCKED RIGHT AI CHATBOT PANEL (NON-MASKING) ================= */}
+      {isChatbotOpen && chatMode === 'dock-right' && (
+        <>
+          <div
+            onMouseDown={handleDockWidthResize}
+            className="hidden lg:flex w-2.5 hover:w-3 h-full cursor-col-resize bg-slate-200 hover:bg-indigo-500 active:bg-indigo-600 transition-colors flex-col items-center justify-center shrink-0 z-20 group"
+            title="Drag left or right to resize AI Chatbot panel"
+          >
+            <div className="w-1 h-10 rounded-full bg-slate-400 group-hover:bg-white transition-colors" />
+          </div>
+          <div
+            style={{ width: `${chatDockWidth}px` }}
+            className="h-full max-w-[65%] flex flex-col bg-white border-l border-slate-200 shrink-0 shadow-xs relative z-20"
+          >
+            {renderChatbotInner()}
+          </div>
+        </>
+      )}
+
+      {/* ================= DOCKED BOTTOM AI CHATBOT PANEL (NON-MASKING) ================= */}
+      {isChatbotOpen && chatMode === 'dock-bottom' && (
+        <>
+          <div
+            onMouseDown={handleDockHeightResize}
+            className="h-2.5 hover:h-3 w-full cursor-row-resize bg-slate-200 hover:bg-indigo-500 active:bg-indigo-600 transition-colors flex items-center justify-center shrink-0 z-20 group"
+            title="Drag up or down to resize AI Chatbot panel"
+          >
+            <div className="h-1 w-12 rounded-full bg-slate-400 group-hover:bg-white transition-colors" />
+          </div>
+          <div
+            style={{ height: `${chatDockHeight}px` }}
+            className="w-full max-h-[70%] flex flex-col bg-white border-t border-slate-200 shrink-0 shadow-xs relative z-20"
+          >
+            {renderChatbotInner()}
+          </div>
+        </>
+      )}
+
+      {/* ================= MINIMIZED FLOATING PILL (BOTTOM-LEFT: CLEAR OF HOSTING BADGES) ================= */}
+      {!isChatbotOpen && (
         <button
           type="button"
           onClick={handleToggleChatbot}
           className="absolute bottom-5 left-5 z-40 flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-800 text-white rounded-full shadow-xl hover:shadow-2xl transition-all transform hover:-translate-y-0.5 active:translate-y-0 border border-blue-400/40 backdrop-blur-md group cursor-pointer"
-          title="Open AI Codeflow Chatbot — Ask doubts anywhere without scrolling!"
+          title="Open AI Codeflow Chatbot — Opens docked beside code with zero overlap!"
         >
           <div className="relative">
             <Bot className="w-4 h-4 text-white group-hover:rotate-12 transition-transform" />
@@ -1047,172 +1487,24 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
             </span>
           )}
         </button>
-      ) : (
-        <div className="absolute bottom-5 left-5 z-40 w-[390px] max-w-[calc(100%-2.5rem)] h-[490px] max-h-[calc(100%-2.5rem)] flex flex-col bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in slide-in-from-bottom-4 duration-200">
-          {/* Chatbot Header */}
-          <div className="flex items-center justify-between px-4 py-3 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white border-b border-slate-800 shrink-0">
-            <div className="flex items-center gap-2">
-              <div className="p-1.5 rounded-lg bg-blue-500/20 text-blue-300 border border-blue-400/30">
-                <Bot className="w-4 h-4" />
-              </div>
-              <div>
-                <div className="text-xs font-bold flex items-center gap-1.5">
-                  <span>CodeFlow AI Assistant</span>
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                </div>
-                <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                  <span>Model: {getStoredAIProvider() === 'anthropic' ? 'Claude 3.5 Sonnet' : getStoredAIProvider() === 'openai' ? 'GPT-4o' : getStoredAIProvider() === 'openrouter' ? 'OpenRouter' : 'Gemini Flash'}</span>
-                  <button
-                    type="button"
-                    onClick={onOpenSettings}
-                    className="text-blue-300 hover:text-white underline cursor-pointer"
-                  >
-                    (settings)
-                  </button>
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleToggleChatbot}
-              className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
-              title="Minimize Chatbot"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+      )}
 
-          {/* Focused Line Context Indicator */}
-          {activeLineHighlight && (
-            <div className="px-3.5 py-1.5 bg-blue-50/90 border-b border-blue-100 flex items-center justify-between text-[11px] text-blue-900 shrink-0">
-              <div className="flex items-center gap-1.5 truncate">
-                <span className="font-bold text-blue-700">📍 Line {activeLineHighlight}:</span>
-                <span className="font-mono text-slate-600 truncate max-w-[190px]">
-                  {lines[activeLineHighlight - 1]?.trim() || `Line ${activeLineHighlight}`}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => handleAskQuestion(`Explain Line ${activeLineHighlight} in detail and why it was written this way`)}
-                className="text-[10px] text-blue-600 hover:text-blue-800 font-bold underline shrink-0 cursor-pointer"
-              >
-                Explain this
-              </button>
-            </div>
-          )}
-
-          {/* Chat Message Stream */}
-          <div className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-slate-50/60">
-            {(!queries || queries.length === 0) ? (
-              <div className="h-full flex flex-col items-center justify-center text-center p-3 space-y-3">
-                <div className="p-3 rounded-2xl bg-blue-100 text-blue-700">
-                  <Sparkles className="w-6 h-6 text-blue-600 animate-bounce" />
-                </div>
-                <div>
-                  <h4 className="text-xs font-bold text-slate-900">Ask Anything Without Scrolling!</h4>
-                  <p className="text-[11px] text-slate-500 mt-1 max-w-[260px]">
-                    Ask about any line, computational complexity, test custom inputs, or clarify confusing syntax on the fly.
-                  </p>
-                </div>
-                {/* Starter Suggestions */}
-                <div className="w-full space-y-1.5 pt-1 text-left">
-                  <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Quick Prompts:</div>
-                  <button
-                    type="button"
-                    onClick={() => handleAskQuestion("What does this code do in plain English?")}
-                    className="w-full text-left text-[11px] p-2 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-slate-700 transition-colors shadow-2xs font-medium cursor-pointer"
-                  >
-                    💬 What does this code do in plain English?
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleAskQuestion("How efficient is this code and what is its Big-O complexity?")}
-                    className="w-full text-left text-[11px] p-2 rounded-xl bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-slate-700 transition-colors shadow-2xs font-medium flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Zap className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                    <span>How efficient is this code (Big-O)?</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleAskQuestion("What packages or libraries are used here?")}
-                    className="w-full text-left text-[11px] p-2 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-slate-700 transition-colors shadow-2xs font-medium cursor-pointer"
-                  >
-                    📦 What packages or libraries are used?
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {queries.map((q) => (
-                  <div key={q.id} className="space-y-1.5">
-                    {/* User Question */}
-                    <div className="flex justify-end">
-                      <div className="max-w-[85%] bg-blue-600 text-white rounded-2xl rounded-tr-xs px-3 py-2 text-xs font-medium shadow-xs">
-                        {q.question}
-                      </div>
-                    </div>
-                    {/* AI Answer */}
-                    <div className="flex justify-start">
-                      <div className="max-w-[92%] bg-white border border-slate-200 rounded-2xl rounded-tl-xs p-3 text-xs text-slate-800 shadow-2xs space-y-1.5">
-                        <div className="leading-relaxed whitespace-pre-line font-sans">
-                          {q.answer}
-                        </div>
-                        {q.provider && (
-                          <div className="text-[9px] font-mono font-semibold text-slate-400 pt-1 border-t border-slate-100 flex items-center gap-1">
-                            <CheckCircle2 className="w-2.5 h-2.5 text-emerald-500" />
-                            <span>Generated by {q.provider}</span>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-                {isAsking && (
-                  <div className="flex justify-start">
-                    <div className="bg-white border border-slate-200 rounded-2xl rounded-tl-xs p-3 text-xs text-slate-500 shadow-2xs flex items-center gap-2">
-                      <Sparkles className="w-3.5 h-3.5 text-blue-600 animate-spin" />
-                      <span>Thinking with AI mentor...</span>
-                    </div>
-                  </div>
-                )}
-                <div ref={chatEndRef} />
-              </div>
-            )}
-          </div>
-
-          {/* Chatbot Input Footer */}
-          <div className="p-2.5 bg-white border-t border-slate-200 flex items-center gap-1.5 shrink-0">
-            <input
-              type="text"
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  if (chatInput.trim()) {
-                    handleAskQuestion(chatInput);
-                    setChatInput('');
-                  }
+      {/* ================= FREE-FLOATING DRAGGABLE & RESIZABLE WINDOW (PLACE ANYWHERE!) ================= */}
+      {isChatbotOpen && chatMode === 'float' && (
+        <div
+          style={
+            isMaximizedFloat
+              ? { top: '24px', left: '24px', right: '24px', bottom: '56px' }
+              : {
+                  top: `${floatPos.y}px`,
+                  left: `${floatPos.x}px`,
+                  width: `${floatSize.width}px`,
+                  height: `${floatSize.height}px`,
                 }
-              }}
-              placeholder={activeLineHighlight ? `Ask about Line ${activeLineHighlight}...` : "Ask any doubt about this code..."}
-              className="flex-1 px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
-            />
-            <button
-              type="button"
-              disabled={isAsking || !chatInput.trim()}
-              onClick={() => {
-                if (chatInput.trim()) {
-                  handleAskQuestion(chatInput);
-                  setChatInput('');
-                }
-              }}
-              className="p-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white rounded-xl transition-colors shadow-2xs cursor-pointer"
-              title="Send Question"
-            >
-              <Send className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          }
+          className="fixed z-50 flex flex-col bg-white border border-slate-300 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in duration-150 max-w-[calc(100vw-24px)] max-h-[calc(100vh-24px)]"
+        >
+          {renderChatbotInner()}
         </div>
       )}
 
