@@ -31,7 +31,7 @@ import {
   MessageCircle
 } from 'lucide-react';
 import { LineByLineExplanation, WhyBuiltRationale, AudienceLevel, BlockQuery, CodeSummary } from '../types';
-import { askBlockQueryWithAI, simulateCodeRun, getStoredAIProvider } from '../services/gemini';
+import { askBlockQueryWithAI, simulateCodeRun, getActiveAIStatus } from '../services/gemini';
 
 interface DualStreamViewProps {
   fileName: string;
@@ -419,11 +419,14 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
 
     try {
       const result = await askBlockQueryWithAI(
-        content.slice(0, 3000),
+        content,
         fileName,
         q,
-        lineExplanations.map(e => e.explanation).join('; '),
-        audienceLevel || 'intermediate'
+        lineExplanations.map(e => `L${e.lineNumber}: ${e.explanation}`).join('; '),
+        audienceLevel || 'intermediate',
+        undefined,
+        undefined,
+        activeLineHighlight
       );
 
       const newQ: BlockQuery = {
@@ -464,14 +467,23 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
             </div>
             <div className="text-[10px] text-slate-400 flex items-center gap-1 truncate">
-              <span>{getStoredAIProvider() === 'anthropic' ? 'Claude 3.5 Sonnet' : getStoredAIProvider() === 'openai' ? 'GPT-4o' : getStoredAIProvider() === 'openrouter' ? 'OpenRouter' : 'Gemini Flash'}</span>
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className="text-blue-300 hover:text-white underline cursor-pointer"
-              >
-                (settings)
-              </button>
+              {(() => {
+                const aiStatus = getActiveAIStatus();
+                return (
+                  <>
+                    <span className={aiStatus.hasLiveKey ? 'text-emerald-300 font-medium' : 'text-amber-300'}>
+                      {aiStatus.displayName}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenSettings}
+                      className="text-blue-300 hover:text-white underline cursor-pointer shrink-0"
+                    >
+                      {aiStatus.hasLiveKey ? '(settings)' : '(add API key)'}
+                    </button>
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -1334,7 +1346,7 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
                   title="Configure AI Model (Sonnet / Gemini / OpenAI) in Settings"
                 >
                   <Sparkles className="w-3 h-3 text-amber-500" />
-                  <span>AI Model: {getStoredAIProvider() === 'anthropic' ? 'Claude 3.5 Sonnet' : getStoredAIProvider() === 'openai' ? 'OpenAI GPT-4o' : getStoredAIProvider() === 'openrouter' ? 'OpenRouter Sonnet' : 'Google Gemini Flash'}</span>
+                  <span>AI Engine: {getActiveAIStatus().displayName}</span>
                 </button>
               </div>
 

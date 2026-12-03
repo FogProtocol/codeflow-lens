@@ -126,8 +126,49 @@ export async function analyzeCodeWithGemini(
   }
 }
 
+export interface ActiveAIStatus {
+  provider: AIProvider;
+  displayName: string;
+  shortName: string;
+  hasLiveKey: boolean;
+  configuredFallbackProvider?: AIProvider;
+}
+
+export function getActiveAIStatus(): ActiveAIStatus {
+  const provider = getStoredAIProvider();
+  const key = getStoredApiKey(provider).trim();
+
+  const labels: Record<AIProvider, string> = {
+    anthropic: 'Claude Sonnet',
+    gemini: 'Gemini 2.5 Flash',
+    openai: 'OpenAI GPT-4o',
+    openrouter: 'OpenRouter Sonnet',
+  };
+
+  if (key) {
+    return {
+      provider,
+      displayName: `${labels[provider]} (Live API)`,
+      shortName: labels[provider],
+      hasLiveKey: true,
+    };
+  }
+
+  // Check if another provider has a stored key
+  const allProviders: AIProvider[] = ['gemini', 'anthropic', 'openai', 'openrouter'];
+  const fallback = allProviders.find((p) => p !== provider && Boolean(getStoredApiKey(p).trim()));
+
+  return {
+    provider,
+    displayName: 'Local Smart Analyzer (No API Key)',
+    shortName: 'Local Analyzer',
+    hasLiveKey: false,
+    configuredFallbackProvider: fallback,
+  };
+}
+
 /**
- * Direct Anthropic Claude API invocation (Claude 3.5 Sonnet / 3.7 Sonnet)
+ * Direct Anthropic Claude API invocation (Claude Sonnet)
  * Uses official direct browser header for client-side zero-proxy access.
  */
 async function askWithAnthropic(
@@ -135,40 +176,58 @@ async function askWithAnthropic(
   prompt: string
 ): Promise<string> {
   const endpoint = 'https://api.anthropic.com/v1/messages';
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': apiKey,
-      'anthropic-version': '2023-06-01',
-      'anthropic-dangerous-direct-browser-access': 'true',
-    },
-    body: JSON.stringify({
-      model: 'claude-3-5-sonnet-20241022',
-      max_tokens: 1024,
-      temperature: 0.2,
-      messages: [
-        {
-          role: 'user',
-          content: prompt
-        }
-      ]
-    })
-  });
+  const candidateModels = [
+    'claude-sonnet-4-6',
+    'claude-sonnet-4-20250514',
+    'claude-3-7-sonnet-20250219',
+    'claude-3-5-sonnet-latest',
+  ];
 
-  if (!response.ok) {
+  let lastError = 'Unknown Anthropic API error';
+
+  for (const model of candidateModels) {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true',
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 1024,
+        temperature: 0.2,
+        messages: [
+          {
+            role: 'user',
+            content: prompt
+          }
+        ]
+      })
+    });
+
+    if (response.ok) {
+      const data = await response.json();
+      const text = data?.content?.[0]?.text;
+      return text?.trim() || "No explanation returned.";
+    }
+
     const errorData = await response.json().catch(() => ({}));
     const message = errorData?.error?.message || `HTTP ${response.status}: ${response.statusText}`;
-    throw new Error(`Claude Sonnet API Error: ${message}`);
+    lastError = message;
+
+    // Retry next Sonnet model alias only if model ID was not found / unsupported
+    if (response.status !== 404 && !message.toLowerCase().includes('model')) {
+      break;
+    }
   }
 
-  const data = await response.json();
-  const text = data?.content?.[0]?.text;
-  return text?.trim() || "No explanation returned.";
+  throw new Error(`Claude Sonnet API Error: ${lastError}`);
 }
 
 /**
- * OpenRouter Universal API Gateway (Supports Claude 3.5 Sonnet, DeepSeek, Llama 3)
+ * OpenRouter Universal API Gateway (Supports Claude Sonnet, DeepSeek, Llama)
  */
 async function askWithOpenRouter(
   apiKey: string,
@@ -184,7 +243,7 @@ async function askWithOpenRouter(
       'X-Title': 'CodeFlow Lens',
     },
     body: JSON.stringify({
-      model: 'anthropic/claude-3.5-sonnet',
+      model: 'anthropic/claude-sonnet-4',
       temperature: 0.2,
       messages: [
         {
@@ -271,24 +330,41 @@ async function askWithGemini(
 /**
  * Primary AI Question Answering Service:
  * Routes to the user's chosen model (Claude Sonnet, Gemini 2.5 Flash, GPT-4o, OpenRouter)
- * or falls back to the deterministic local engine.
+ * or uses the deep block-aware Local Smart Code Analyzer when no API key is configured.
  */
 export async function askBlockQueryWithAI(
-  codeSnippet: string,
+  fullCode: string,
   fileName: string,
   question: string,
   existingMeaning: string,
   level: AudienceLevel = 'intermediate',
   apiKeyOverride?: string,
-  providerOverride?: AIProvider
+  providerOverride?: AIProvider,
+  activeLineNumber?: number | null
 ): Promise<{ answer: string; provider: string }> {
   const provider = providerOverride || getStoredAIProvider();
   const apiKey = (apiKeyOverride || getStoredApiKey(provider)).trim();
 
-  // If no API key is provided, provide an immediate, logical, zero-latency local response!
+  // If no API key is provided for this provider, use our deep block-aware local analyzer!
   if (!apiKey) {
-    const offlineAns = getOfflineQueryResponse(codeSnippet, question, level);
-    return { answer: offlineAns, provider: 'Local Deterministic Engine' };
+    const offlineAns = getOfflineQueryResponse(fullCode, question, level, activeLineNumber);
+    return { answer: offlineAns, provider: 'Local Smart Code Analyzer (No API Key)' };
+  }
+
+  // Build focused code context without losing distant lines in large files
+  const lines = fullCode.split('\n');
+  let contextCode = fullCode;
+  if (fullCode.length > 14000) {
+    const matchedIdx = findTargetLineForQuestion(lines, question, activeLineNumber);
+    const start = Math.max(0, matchedIdx - 40);
+    const end = Math.min(lines.length, matchedIdx + 60);
+    const numberedSlice = lines
+      .slice(start, end)
+      .map((l, idx) => `${start + idx + 1}: ${l}`)
+      .join('\n');
+    contextCode = `// [Showing focused lines ${start + 1}-${end} of ${lines.length} total lines]\n${numberedSlice}`;
+  } else {
+    contextCode = lines.map((l, idx) => `${idx + 1}: ${l}`).join('\n');
   }
 
   const levelInstructions = {
@@ -297,47 +373,44 @@ export async function askBlockQueryWithAI(
     advanced: "Provide an architect-level answer with systems engineering precision, invariants, memory bounds, and failure modes."
   };
 
-  const prompt = `You are CodeFlow Lens, an empathetic senior code mentor explaining open source code.
-Your goal is to provide a logical, effective, and deeply satisfying answer that is crystal-clear on the single go after reading.
+  const prompt = `You are CodeFlow Lens, an empathetic senior code mentor explaining source code.
+Your goal is to give a direct, logical, insightful answer that directly addresses the user's exact question and is crystal-clear on a single read.
 
 Target Difficulty: ${level.toUpperCase()}
 Audience Guidance: ${levelInstructions[level]}
+${activeLineNumber ? `User currently focused on Line ${activeLineNumber}: "${lines[activeLineNumber - 1]?.trim() || ''}"` : ''}
 
-Code snippet from "${fileName}":
+Code from "${fileName}" (with line numbers):
 \`\`\`
-${codeSnippet}
+${contextCode}
 \`\`\`
 
-Existing line explanation:
-"${existingMeaning}"
+Existing line notes:
+"${existingMeaning.slice(0, 2000)}"
 
 User's question:
 "${question}"
 
-CRITICAL RULES FOR YOUR ANSWER (SATISFY ON SINGLE READ):
-1. DIRECT ANSWER IN FIRST SENTENCE: Start immediately with the direct, definitive answer. No conversational filler or throat-clearing (do NOT say "That's a good question" or "In this code...").
-2. CONCRETE EVIDENCE: Directly cite the exact variable names, conditions, and line operations from the snippet.
-3. EXECUTION / OUTPUT TRACING: If the question asks what happens with an input or scenario (e.g. "what is the output of 215622", "what happens if input is X"):
-   - Step through each conditional branch.
-   - Explicitly state the exact printed output (e.g. "Output: Rejected: Must start with 25 or 26.").
-   - Explain exactly why that branch evaluated to true or false.
-4. EFFICIENCY & PERFORMANCE: If the question queries complexity, state Time Complexity and Space Complexity with reasoning.
-5. CRISP & LOGICAL: Keep response between 2 and 5 clear, cohesive sentences.`;
+CRITICAL RULES FOR YOUR ANSWER:
+1. DIRECT ANSWER IN FIRST SENTENCE: Answer the exact line/loop/symbol the user asked about right away. Do NOT give generic summaries or talk about unrelated lines (like copyright headers).
+2. TRACE THE ACTUAL LOGIC: Reference the exact variable names, loops, conditions, and line numbers from the code above.
+3. EXECUTION / OUTPUT TRACING: If the question asks what happens with an input or scenario, step through each condition and state the exact output.
+4. CRISP & LOGICAL: Keep the answer clear, structured, and directly useful (use short bullets if tracing a multi-step loop).`;
 
   let answer = '';
   let providerName = '';
 
   if (provider === 'anthropic') {
-    providerName = 'Claude 3.5 Sonnet';
+    providerName = 'Claude Sonnet (Live AI)';
     answer = await askWithAnthropic(apiKey, prompt);
   } else if (provider === 'openai') {
-    providerName = 'OpenAI GPT-4o-mini';
+    providerName = 'OpenAI GPT-4o-mini (Live AI)';
     answer = await askWithOpenAI(apiKey, prompt);
   } else if (provider === 'openrouter') {
-    providerName = 'OpenRouter (Claude 3.5 Sonnet)';
+    providerName = 'OpenRouter Sonnet (Live AI)';
     answer = await askWithOpenRouter(apiKey, prompt);
   } else {
-    providerName = 'Google Gemini 2.5 Flash';
+    providerName = 'Google Gemini 2.5 Flash (Live AI)';
     answer = await askWithGemini(apiKey, prompt);
   }
 
@@ -500,16 +573,343 @@ function simulateCodeExecutionForQuery(snippet: string, question: string): strin
   return null;
 }
 
-function getOfflineQueryResponse(snippet: string, question: string, level: AudienceLevel = 'intermediate'): string {
+function findTargetLineForQuestion(
+  lines: string[],
+  question: string,
+  activeLineNumber?: number | null
+): number {
+  const qLower = question.toLowerCase();
+
+  // 1. Explicit line number mentioned in question ("line 114", "L117")
+  const explicitLineMatch = qLower.match(/(?:\bline\s+|\bl)(\d+)\b/i);
+  if (explicitLineMatch) {
+    const idx = parseInt(explicitLineMatch[1], 10) - 1;
+    if (idx >= 0 && idx < lines.length) return idx;
+  }
+
+  // 2. Check for multi-word code clauses pasted into question (e.g. "for cve in cve_data", "if cve_number in triage_data")
+  const codeClauseMatch = question.match(/\b(?:for|while|if|elif|def|class|with|return|yield)\s+[A-Za-z0-9_.\[\]()'"\s,:*+-]+:?\b/i);
+  if (codeClauseMatch) {
+    const cleanClause = codeClauseMatch[0].replace(/:$/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+    for (let i = 0; i < lines.length; i++) {
+      const normalizedLine = lines[i].replace(/\s+/g, ' ').trim().toLowerCase();
+      if (normalizedLine.includes(cleanClause)) {
+        return i;
+      }
+    }
+  }
+
+  // 3. Score lines by matching code identifiers from the question
+  const stopWords = new Set([
+    'what', 'does', 'this', 'that', 'these', 'those', 'the', 'loop', 'do', 'like',
+    'mean', 'means', 'meaning', 'why', 'how', 'is', 'are', 'was', 'were', 'be',
+    'been', 'in', 'for', 'on', 'of', 'to', 'a', 'an', 'and', 'or', 'it', 'its',
+    'explain', 'detail', 'tell', 'me', 'about', 'here', 'code', 'line', 'block',
+    'function', 'method', 'variable', 'written', 'way', 'work', 'works', 'happens',
+    'used', 'use', 'with', 'from', 'if', 'else', 'when', 'where', 'can', 'could'
+  ]);
+
+  const tokens = (question.match(/[A-Za-z_][A-Za-z0-9_.]*/g) || [])
+    .filter(t => !stopWords.has(t.toLowerCase()) && t.length >= 2);
+
+  if (tokens.length > 0) {
+    let bestScore = 0;
+    let bestIdx = -1;
+
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i];
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//')) continue;
+
+      const lowerLine = trimmed.toLowerCase();
+      let score = 0;
+      for (const tok of tokens) {
+        const tokLower = tok.toLowerCase();
+        if (lowerLine.includes(tokLower)) {
+          score += tok.includes('_') || tok.includes('.') ? 25 : 12;
+        }
+      }
+
+      // Prefer loop/branch/function headers when user asks "what does this loop/if/function do"
+      if (score > 0) {
+        if (qLower.includes('loop') && /^(for|while)\b/.test(trimmed)) score += 30;
+        if (qLower.includes('condition') || qLower.includes('if ') && /^if\b/.test(trimmed)) score += 20;
+        if ((qLower.includes('function') || qLower.includes('method')) && /^def\b|^async def\b|^function\b/.test(trimmed)) score += 30;
+        // Penalize pure import lines unless user asked about imports
+        if ((trimmed.startsWith('import ') || trimmed.startsWith('from ')) && !qLower.includes('import') && !qLower.includes('package')) {
+          score -= 10;
+        }
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+
+    if (bestIdx >= 0 && bestScore >= 12) {
+      return bestIdx;
+    }
+  }
+
+  // 4. Fall back to focused/clicked line if available
+  if (activeLineNumber && activeLineNumber >= 1 && activeLineNumber <= lines.length) {
+    return activeLineNumber - 1;
+  }
+
+  // 5. Fallback to first non-comment, non-empty, non-import substantive line
+  const firstCodeIdx = lines.findIndex(l => {
+    const t = l.trim();
+    return t && !t.startsWith('#') && !t.startsWith('//') && !t.startsWith('import ') && !t.startsWith('from ');
+  });
+  return firstCodeIdx >= 0 ? firstCodeIdx : 0;
+}
+
+function extractLogicalBlock(lines: string[], startIdx: number): {
+  startLine: number;
+  endLine: number;
+  blockLines: Array<{ num: number; raw: string; text: string }>;
+} {
+  const headerRaw = lines[startIdx] || '';
+  const baseIndent = headerRaw.search(/\S|$/);
+  const blockLines: Array<{ num: number; raw: string; text: string }> = [
+    { num: startIdx + 1, raw: headerRaw, text: headerRaw.trim() }
+  ];
+
+  // Track open brackets/parens on header
+  let openDelim = (headerRaw.match(/[\(\[\{]/g) || []).length - (headerRaw.match(/[\)\]\}]/g) || []).length;
+  let j = startIdx + 1;
+
+  while (j < lines.length && blockLines.length < 45) {
+    const nextRaw = lines[j];
+    const nextTrimmed = nextRaw.trim();
+    if (!nextTrimmed) {
+      // Peek ahead to see if indented block continues after blank line
+      let peek = j + 1;
+      while (peek < lines.length && !lines[peek].trim()) peek++;
+      if (peek < lines.length) {
+        const peekIndent = lines[peek].search(/\S|$/);
+        if (peekIndent > baseIndent) {
+          j++;
+          continue;
+        }
+      }
+      break;
+    }
+
+    const nextIndent = nextRaw.search(/\S|$/);
+    if (openDelim > 0 || nextIndent > baseIndent) {
+      blockLines.push({ num: j + 1, raw: nextRaw, text: nextTrimmed });
+      openDelim += (nextRaw.match(/[\(\[\{]/g) || []).length - (nextRaw.match(/[\)\]\}]/g) || []).length;
+      j++;
+    } else {
+      break;
+    }
+  }
+
+  return {
+    startLine: startIdx + 1,
+    endLine: blockLines[blockLines.length - 1].num,
+    blockLines,
+  };
+}
+
+function summarizeLocalBlock(
+  lines: string[],
+  startIdx: number,
+  level: AudienceLevel
+): string {
+  const { startLine, endLine, blockLines } = extractLogicalBlock(lines, startIdx);
+
+  // Combine multiline parenthesized/bracketed statements into readable units
+  const statements: Array<{ lineRef: string; text: string }> = [];
+  let idx = 0;
+  while (idx < blockLines.length) {
+    const first = blockLines[idx];
+    let combined = first.text;
+    let openP = (first.raw.match(/[\(\[\{]/g) || []).length - (first.raw.match(/[\)\]\}]/g) || []).length;
+    let lastNum = first.num;
+    while (openP > 0 && idx + 1 < blockLines.length) {
+      idx++;
+      const nxt = blockLines[idx];
+      combined += ' ' + nxt.text;
+      openP += (nxt.raw.match(/[\(\[\{]/g) || []).length - (nxt.raw.match(/[\)\]\}]/g) || []).length;
+      lastNum = nxt.num;
+    }
+    if (!combined.startsWith('#') && !combined.startsWith('//')) {
+      statements.push({
+        lineRef: first.num === lastNum ? `L${first.num}` : `L${first.num}-${lastNum}`,
+        text: combined.replace(/\s+/g, ' ').trim(),
+      });
+    }
+    idx++;
+  }
+
+  const headerStmt = statements[0]?.text || blockLines[0].text;
+  const stepDescriptions: string[] = [];
+
+  for (let k = 0; k < statements.length; k++) {
+    const { lineRef, text } = statements[k];
+
+    // for loop
+    const forMatch = text.match(/^for\s+(.+?)\s+in\s+(.+?):$/);
+    if (forMatch) {
+      const iterVar = forMatch[1].trim();
+      const collection = forMatch[2].trim();
+      if (collection.startsWith('[') && collection.endsWith(']')) {
+        stepDescriptions.push(`• ${lineRef}: Iterates '${iterVar}' across each metadata field in ${collection}.`);
+      } else {
+        stepDescriptions.push(`• ${lineRef}: Iterates through every '${iterVar}' item inside '${collection}'.`);
+      }
+      continue;
+    }
+
+    // if / elif
+    const ifMatch = text.match(/^(if|elif)\s+(.*?):$/);
+    if (ifMatch) {
+      const cond = ifMatch[2].replace(/^\((.*)\)$/, '$1').trim();
+      if (cond.includes(' in ')) {
+        const [item, container] = cond.split(/\s+in\s+/);
+        stepDescriptions.push(`• ${lineRef}: Checks if '${item.trim()}' exists inside '${container.trim()}' (only processes matching records).`);
+      } else if (cond.includes('==') || cond.includes('and')) {
+        stepDescriptions.push(`• ${lineRef}: Checks whether ${cond} all evaluate to True.`);
+      } else {
+        stepDescriptions.push(`• ${lineRef}: Verifies that '${cond}' is non-empty / truthy before proceeding.`);
+      }
+      continue;
+    }
+
+    // else
+    if (text === 'else:') {
+      stepDescriptions.push(`• ${lineRef}: Fallback branch when the preceding condition is False.`);
+      continue;
+    }
+
+    // .get() dictionary lookup
+    if (text.includes('=') && text.includes('.get(')) {
+      const [lhs, rhs] = text.split('=').map(s => s.trim());
+      stepDescriptions.push(`• ${lineRef}: Safely fetches the field from '${rhs.split('.get(')[0]}' via .get() into '${lhs}' (returns None instead of crashing if absent).`);
+      continue;
+    }
+
+    // += compound append
+    if (text.includes('+=')) {
+      const [lhs, rhs] = text.split('+=').map(s => s.trim());
+      stepDescriptions.push(`• ${lineRef}: Appends / adds ${rhs} onto '${lhs}' in place.`);
+      continue;
+    }
+
+    // ._replace() immutable record update
+    if (text.includes('._replace(')) {
+      const targetVar = text.split('=')[0].trim();
+      stepDescriptions.push(`• ${lineRef}: Calls ._replace() to create an updated copy of immutable '${targetVar}' with the modified field.`);
+      continue;
+    }
+
+    // .append()
+    if (text.includes('.append(')) {
+      const listName = text.split('.append(')[0].trim();
+      const itemArg = text.match(/\.append\((.*)\)/)?.[1]?.trim() || 'item';
+      stepDescriptions.push(`• ${lineRef}: Appends '${itemArg}' into the output collection '${listName}'.`);
+      continue;
+    }
+
+    // logger
+    if (text.includes('logger.') || text.includes('LOGGER.')) {
+      const logMethod = text.match(/\.(debug|info|warning|error|critical)\(/i)?.[1] || 'log';
+      stepDescriptions.push(`• ${lineRef}: Emits a structured '${logMethod}' log trace showing internal state for debugging.`);
+      continue;
+    }
+
+    // def / function
+    if (/^(async\s+)?def\s+/.test(text)) {
+      const fnName = text.replace(/^(async\s+)?def\s+/, '').split('(')[0].trim();
+      stepDescriptions.push(`• ${lineRef}: Defines function/method '${fnName}' and prepares its local scope.`);
+      continue;
+    }
+
+    // return / yield
+    if (text.startsWith('return ') || text.startsWith('yield')) {
+      stepDescriptions.push(`• ${lineRef}: Outputs/returns '${text.replace(/^(return|yield from|yield)\s*/, '').trim()}' to the caller.`);
+      continue;
+    }
+
+    // plain assignment
+    if (text.includes('=') && !text.includes('==') && !text.includes('!=') && !text.includes('<=') && !text.includes('>=')) {
+      const eqIdx = text.indexOf('=');
+      const lhs = text.slice(0, eqIdx).trim();
+      const rhs = text.slice(eqIdx + 1).trim();
+      stepDescriptions.push(`• ${lineRef}: Extracts/assigns '${rhs}' into '${lhs}'.`);
+      continue;
+    }
+
+    stepDescriptions.push(`• ${lineRef}: Executes \`${text}\`.`);
+  }
+
+  // Compose natural high-level lead sentence depending on pattern
+  let leadSummary = '';
+  const bodyText = blockLines.map(b => b.text).join(' ');
+
+  if (headerStmt.startsWith('for ') && bodyText.includes('triage_data') && bodyText.includes('._replace(')) {
+    leadSummary = level === 'beginner'
+      ? `This loop (${startLine === endLine ? `Line ${startLine}` : `Lines ${startLine}–${endLine}`}) goes through every discovered vulnerability (cve) one by one and attaches your custom triage notes (remarks, comments, severity, etc.) onto it if a match exists in triage_data.`
+      : level === 'intermediate'
+      ? `The loop \`${headerStmt}\` (Lines ${startLine}–${endLine}) enriches each scanned CVE record with matching triage metadata from \`triage_data\`, flagging known exploits (\`-EXPLOIT\`) and returning updated immutable copies via \`_replace()\`.`
+      : `Iterates over \`cve_data\` (Lines ${startLine}–${endLine}) to perform a hash-map join against \`triage_data\`, mutating severity markers when \`check_exploits\` matches \`exploits_list\` and reconstructing immutable \`namedtuple\` instances via \`_replace()\`.`;
+  } else if (headerStmt.startsWith('for ')) {
+    const forMatch = headerStmt.match(/^for\s+(.+?)\s+in\s+(.+?):$/);
+    const iterVar = forMatch?.[1]?.trim() || 'item';
+    const collection = forMatch?.[2]?.trim() || 'items';
+    leadSummary = `This \`for\` loop (Lines ${startLine}–${endLine}) processes each \`${iterVar}\` in \`${collection}\` sequentially:`;
+  } else if (headerStmt.startsWith('if ') || headerStmt.startsWith('elif ')) {
+    leadSummary = `This conditional guard (Lines ${startLine}–${endLine}) branches execution based on \`${headerStmt.replace(/^(if|elif)\s+|:$/g, '').trim()}\`:`;
+  } else if (/^(async\s+)?def\s+/.test(headerStmt)) {
+    const fnName = headerStmt.replace(/^(async\s+)?def\s+/, '').split('(')[0].trim();
+    leadSummary = `Function \`${fnName}\` (Lines ${startLine}–${endLine}) executes these steps in order:`;
+  } else {
+    leadSummary = `At ${startLine === endLine ? `Line ${startLine}` : `Lines ${startLine}–${endLine}`} (\`${headerStmt}\`):`;
+  }
+
+  const shownSteps = stepDescriptions.slice(0, 9);
+  const moreNote = stepDescriptions.length > 9 ? `\n• ...and ${stepDescriptions.length - 9} more inner operations through Line ${endLine}.` : '';
+
+  return `${leadSummary}\n\n${shownSteps.join('\n')}${moreNote}`;
+}
+
+function getOfflineQueryResponse(
+  fullCode: string,
+  question: string,
+  level: AudienceLevel = 'intermediate',
+  activeLineNumber?: number | null
+): string {
   const q = question.toLowerCase();
+  const lines = fullCode.split('\n');
 
   // 1. Check if user is asking about code output, execution, or testing an input value!
-  const executionSim = simulateCodeExecutionForQuery(snippet, question);
+  const executionSim = simulateCodeExecutionForQuery(fullCode, question);
   if (executionSim) {
     return executionSim;
   }
 
-  // 2. Efficiency & Computational Complexity queries
+  // 2. If user specifically asks about a loop, line, variable, or function — inspect the exact target block first!
+  const isSpecificCodeInquiry =
+    /\bline\s+\d+/i.test(question) ||
+    /\bfor\s+\w+\s+in\b/i.test(question) ||
+    /\bwhile\s+/i.test(question) ||
+    /\bif\s+/i.test(question) ||
+    question.includes('_replace') ||
+    question.includes('triage_data') ||
+    question.includes('cve_data') ||
+    question.includes('(') ||
+    question.includes(':') ||
+    /_/.test(question);
+
+  if (isSpecificCodeInquiry && lines.length > 0) {
+    const targetIdx = findTargetLineForQuestion(lines, question, activeLineNumber);
+    return summarizeLocalBlock(lines, targetIdx, level);
+  }
+
+  // 3. Efficiency & Computational Complexity queries
   if (
     q.includes('efficient') || 
     q.includes('complexity') || 
@@ -523,7 +923,7 @@ function getOfflineQueryResponse(snippet: string, question: string, level: Audie
     q.includes('ram') ||
     q.includes('memory')
   ) {
-    if (snippet.includes('entry_points') || snippet.includes('load_checkers') || snippet.includes('cve_db')) {
+    if (fullCode.includes('entry_points') || fullCode.includes('load_checkers') || fullCode.includes('cve_db')) {
       if (level === 'beginner') {
         return "This code is very fast and uses almost no memory! It only takes a split second to discover plugins from installed packages when starting up. By skipping the heavy CVE database whenever '--no-scan' is active, it prevents your computer from freezing or loading gigabytes of data into RAM.";
       } else if (level === 'intermediate') {
@@ -533,7 +933,7 @@ function getOfflineQueryResponse(snippet: string, question: string, level: Audie
       }
     }
 
-    if (snippet.includes('len(num) == 6') || snippet.includes('startswith("25")')) {
+    if (fullCode.includes('len(num) == 6') || fullCode.includes('startswith("25")')) {
       if (level === 'beginner') {
         return "It runs in O(1) instant time! Checking whether the number has 6 digits and starts with 25 or 26 takes a tiny fraction of a millisecond and consumes virtually zero memory.";
       } else if (level === 'intermediate') {
@@ -543,45 +943,47 @@ function getOfflineQueryResponse(snippet: string, question: string, level: Audie
       }
     }
 
-    if (snippet.includes('async_wrap') || snippet.includes('unzip_file')) {
+    if (fullCode.includes('async_wrap') || fullCode.includes('unzip_file')) {
       return level === 'beginner'
         ? "It keeps the entire application responsive by offloading heavy unzipping to background threads, using virtually zero memory while waiting for the archive to unpack."
         : "Asynchronous I/O bound (O(1) event-loop blocking). Offloads blocking archive decompression to worker thread pools (run_in_executor) so network pipelines never freeze.";
     }
 
     return level === 'beginner'
-      ? "This code executes with minimal overhead, processing instructions step-by-step with low memory usage."
-      : "Algorithmic time complexity is linear relative to input size with O(1) auxiliary space.";
+      ? "Time Complexity is proportional to the number of items being processed (O(N)), using fast dictionary lookups (O(1)) inside loops to avoid slow repeated searches."
+      : "Algorithmic complexity is linear relative to primary input size (O(N)) with O(1) hash-map lookups where dictionaries are used.";
   }
 
-  // 3. Package & Library queries
+  // 4. Package & Library queries (scan entire file for all imports!)
   if (q.includes('package') || q.includes('librar') || q.includes('import') || q.includes('module')) {
-    if (snippet.includes('importlib_metadata') || snippet.includes('entry_points')) {
-      return "'importlib_metadata' is Python's standard package discovery library. It lets third-party developers register custom scanner plugins in their pip packages that cve-bin-tool discovers automatically without modifying core code.";
+    const importLines = lines
+      .map(l => l.trim())
+      .filter(l => l.startsWith('import ') || l.startsWith('from '));
+    if (importLines.length > 0) {
+      const mods = importLines
+        .slice(0, 12)
+        .map(l => `• \`${l}\``)
+        .join('\n');
+      const extra = importLines.length > 12 ? `\n(+ ${importLines.length - 12} more imports)` : '';
+      return `Found ${importLines.length} library/module imports in this file:\n\n${mods}${extra}`;
     }
-    if (snippet.includes('pathlib') || snippet.includes('Path(')) {
-      return "'pathlib' provides cross-platform filesystem path objects that automatically handle Windows backslashes (\\) vs Mac/Linux forward slashes (/) cleanly.";
-    }
-    if (snippet.includes('asyncio')) {
-      return "'asyncio' is Python's asynchronous concurrent library, used to run non-blocking coroutines and background subprocesses without freezing the main thread.";
-    }
-    return "This snippet utilizes standard, idiomatic language utilities to ensure cross-platform compatibility and minimal external dependencies.";
+    return "This snippet relies on built-in language features without external third-party imports.";
   }
 
-  // 4. Approach & Architectural Design queries
+  // 5. Approach & Architectural Design queries
   if (q.includes('approach') || q.includes('why was') || q.includes('why is') || q.includes('why use') || q.includes('instead of')) {
-    if (snippet.includes('load_checkers') || snippet.includes('@classmethod')) {
+    if (fullCode.includes('load_checkers') || fullCode.includes('@classmethod')) {
       return "@classmethod was chosen so the scanner can discover all available checker tools upfront from the class blueprint, before creating an expensive scanner instance with directories and database connections.";
     }
-    if (snippet.includes('**builtin_checkers') || snippet.includes('**entrypoint_checkers')) {
+    if (fullCode.includes('**builtin_checkers') || fullCode.includes('**entrypoint_checkers')) {
       return "Dictionary unpacking ({ **builtin_checkers, **entrypoint_checkers }) was chosen because left-to-right evaluation guarantees that newer third-party plugins cleanly override built-in checkers on key collision without throwing errors.";
     }
-    if (snippet.includes('while True')) {
+    if (fullCode.includes('while True')) {
       return "'while True:' with 'break' was chosen to provide an interactive event loop that responds to commands and terminates cleanly the instant 'exit' is received.";
     }
   }
 
-  // 5. Targeted semantic keywords
+  // 6. Targeted semantic keywords
   if (q.includes('permission') || q.includes('bypass') || q.includes('security')) {
     return "No, it does NOT bypass operating system permissions or grant root/admin access. It runs under the exact same user account; it only bypasses execution delays by offloading work or skipping unneeded database initialization.";
   }
@@ -592,7 +994,7 @@ function getOfflineQueryResponse(snippet: string, question: string, level: Audie
     return "Commands are passed as a list of separate strings to prevent Shell Injection (where malicious characters like ';' could execute unauthorized commands) and to automatically handle spaces in file paths without manual quoting.";
   }
   if (q.includes('prompt') || q.includes('interactive') || q.includes('input')) {
-    if (snippet.includes('input(')) {
+    if (fullCode.includes('input(')) {
       return "It prompts the user in the console for input and calls .strip() to clean away accidental spaces or newlines.";
     }
     return "It actually does NOT prompt the user! In fact, the entire purpose of supplying flags like '-P STATIC_KEY' and '-n' is to prevent interactive terminal prompts from freezing automated scripts in the background.";
@@ -616,15 +1018,9 @@ function getOfflineQueryResponse(snippet: string, question: string, level: Audie
     return ".strip() removes any accidental leading or trailing spaces, tabs, or newlines.";
   }
 
-  // 6. Intelligent semantic summary fallback (never robotic filler)
-  const firstLine = snippet.split('\n')[0].trim();
-  if (level === 'beginner') {
-    return `In this section (${firstLine}), the program processes its data cleanly step-by-step so the next operation has verified, ready-to-use information.`;
-  } else if (level === 'intermediate') {
-    return `Regarding '${question}': This construct handles state transition and validation for '${firstLine}', ensuring invariants are preserved before subsequent operations run.`;
-  } else {
-    return `Regarding '${question}': Evaluates '${firstLine}' to enforce operational bounds and maintain predictable execution flow across asynchronous and exception boundaries.`;
-  }
+  // 7. Block-aware intelligent fallback (locates relevant line/active line instead of Line 1!)
+  const targetIdx = findTargetLineForQuestion(lines, question, activeLineNumber);
+  return summarizeLocalBlock(lines, targetIdx, level);
 }
 
 function buildAnalysisPrompt(
@@ -1289,7 +1685,119 @@ function generateLocalFallbackAnalysis(
         : `defines routine '${fnName}' establishing functional boundary`;
     }
 
-    // 23. Variable & Attribute Assignments (Clean, non-robotic)
+    // 23. Imports & Module Dependencies
+    else if (cleanCombined.startsWith('import ') || cleanCombined.startsWith('from ')) {
+      const stdlibDescriptions: Record<string, string> = {
+        sqlite3: 'Python built-in SQLite database engine for reading/querying local `.db` vulnerability files',
+        sys: 'Python system runtime module (CLI arguments, exit codes, and interpreter paths)',
+        logging: 'structured logging framework for tracking debug/info/error messages',
+        pathlib: 'modern cross-platform filesystem path handling (Windows \\ vs Linux /)',
+        collections: 'specialized containers such as `defaultdict` to store grouped data without key initialization boilerplate',
+        typing: 'static type hints for cleaner documentation and IDE/type-checker validation',
+        string: 'character constants such as `ascii_lowercase` for string checks',
+        asyncio: 'asynchronous I/O library for non-blocking background tasks and subprocesses',
+        'rich.console': 'formatted terminal output with colors, tables, and progress styling',
+      };
+
+      const fromMatch = cleanCombined.match(/^from\s+([^\s]+)\s+import\s+(.+)$/);
+      const importMatch = cleanCombined.match(/^import\s+(.+)$/);
+
+      if (fromMatch) {
+        const mod = fromMatch[1].trim();
+        const syms = fromMatch[2].trim();
+        const knownDesc = stdlibDescriptions[mod];
+        explanation = knownDesc
+          ? level === 'beginner'
+            ? `imports '${syms}' from '${mod}' (${knownDesc})`
+            : `imports ${syms} from ${mod}: ${knownDesc}`
+          : level === 'beginner'
+          ? `imports '${syms}' from module '${mod}' so this file can reuse those tools and definitions`
+          : level === 'intermediate'
+          ? `imports symbol(s) '${syms}' from '${mod}' into module scope`
+          : `binds dependency symbol(s) '${syms}' from module '${mod}'`;
+      } else if (importMatch) {
+        const mod = importMatch[1].split(' as ')[0].trim();
+        const knownDesc = stdlibDescriptions[mod];
+        explanation = knownDesc
+          ? level === 'beginner'
+            ? `loads '${mod}' library (${knownDesc})`
+            : `imports ${mod}: ${knownDesc}`
+          : level === 'beginner'
+          ? `loads external/built-in module '${mod}' for use in this file`
+          : `imports module '${mod}' into local namespace`;
+      }
+    }
+
+    // 24. Generic For Loops
+    else if (/^for\s+.+?\s+in\s+.+?:$/.test(cleanCombined)) {
+      hasForLoop = true;
+      const forParts = cleanCombined.match(/^for\s+(.+?)\s+in\s+(.+?):$/);
+      const iterVar = forParts?.[1]?.trim() || 'item';
+      const collection = forParts?.[2]?.trim() || 'collection';
+
+      if (collection.startsWith('[') && collection.endsWith(']')) {
+        explanation = level === 'beginner'
+          ? `loops through each field name in ${collection} one by one, storing the current field into '${iterVar}'`
+          : level === 'intermediate'
+          ? `iterates '${iterVar}' over list of keys/fields ${collection}`
+          : `iterates '${iterVar}' across static tuple/list sequence ${collection}`;
+      } else {
+        explanation = level === 'beginner'
+          ? `loops through every item inside '${collection}', working on one '${iterVar}' at a time`
+          : level === 'intermediate'
+          ? `iterates sequentially over '${collection}', binding each element to '${iterVar}'`
+          : `iterates across iterable '${collection}', binding loop variable '${iterVar}' per pass`;
+      }
+    }
+
+    // 25. Generic If / Elif Conditionals
+    else if (/^(if|elif)\s+.*:$/.test(cleanCombined)) {
+      const isElif = cleanCombined.startsWith('elif ');
+      const prefixLabel = isElif ? 'otherwise checks if' : 'checks if';
+      const rawCond = cleanCombined.replace(/^(if|elif)\s+|:$/g, '').trim();
+      const innerCond = rawCond.replace(/^\((.*)\)$/, '$1').trim();
+
+      if (innerCond.includes(' in ') && !innerCond.includes(' and ') && !innerCond.includes(' or ')) {
+        const [lhs, rhs] = innerCond.split(/\s+in\s+/);
+        explanation = level === 'beginner'
+          ? `${prefixLabel} '${lhs.trim()}' exists inside '${rhs.trim()}' before trying to read it`
+          : level === 'intermediate'
+          ? `conditional guard (${isElif ? 'elif' : 'if'}): verifies membership of '${lhs.trim()}' in '${rhs.trim()}'`
+          : `membership predicate (${isElif ? 'elif' : 'if'}): guards downstream lookup via '${lhs.trim()} in ${rhs.trim()}'`;
+      } else if (/^[A-Za-z_][A-Za-z0-9_.]*$/.test(innerCond)) {
+        explanation = level === 'beginner'
+          ? `${prefixLabel} '${innerCond}' actually has a value (not empty or None) before using it`
+          : level === 'intermediate'
+          ? `truthiness guard: ensures '${innerCond}' is present and non-empty before proceeding`
+          : `null/truthiness guard: skips branch unless '${innerCond}' is truthy`;
+      } else {
+        explanation = level === 'beginner'
+          ? `${prefixLabel} ${innerCond} holds true`
+          : level === 'intermediate'
+          ? `conditional branch (${isElif ? 'elif' : 'if'}): evaluates whether ${innerCond}`
+          : `predicate guard (${isElif ? 'elif' : 'if'}): evaluates boolean condition (${innerCond})`;
+      }
+    }
+
+    // 26. Compound Assignments (+=, -=, *=, /=) BEFORE '=' check!
+    else if (/^[A-Za-z_][A-Za-z0-9_.\[\]]*\s*(\+=|-=|\*=|\/=)\s*.+$/.test(cleanCombined)) {
+      const compMatch = cleanCombined.match(/^([A-Za-z_][A-Za-z0-9_.\[\]]*)\s*(\+=|-=|\*=|\/=)\s*(.+)$/);
+      const lhs = compMatch?.[1]?.trim() || 'variable';
+      const op = compMatch?.[2] || '+=';
+      const rhs = compMatch?.[3]?.trim() || 'value';
+
+      if (op === '+=') {
+        explanation = level === 'beginner'
+          ? `appends / adds ${rhs} onto '${lhs}' in place`
+          : level === 'intermediate'
+          ? `in-place addition/concatenation: appends ${rhs} onto '${lhs}' via +=`
+          : `mutates/rebinds '${lhs}' by appending ${rhs} in place`;
+      } else {
+        explanation = `updates '${lhs}' in place using '${op} ${rhs}'`;
+      }
+    }
+
+    // 27. Variable & Attribute Assignments (Clean, non-robotic)
     else if (cleanCombined.includes('=')) {
       const eqIdx = cleanCombined.indexOf('=');
       const varName = cleanCombined.slice(0, eqIdx).trim();
@@ -1307,6 +1815,20 @@ function generateLocalFallbackAnalysis(
           : level === 'intermediate'
           ? `assigns validated file candidates to instance attribute 'self.language_checkers'`
           : `binds filtered file candidate collection to instance field 'self.language_checkers'`;
+      } else if (val.includes('._replace(')) {
+        explanation = level === 'beginner'
+          ? `creates an updated copy of immutable record '${varName}' with the modified field using ._replace()`
+          : level === 'intermediate'
+          ? `invokes namedtuple ._replace() to return a new updated '${varName}' instance without mutating the original tuple`
+          : `constructs modified immutable namedtuple copy for '${varName}' via ._replace()`;
+      } else if (val.includes('.get(')) {
+        const dictTarget = val.split('.get(')[0].trim();
+        const keyArg = val.match(/\.get\(([^,\)]+)/)?.[1]?.trim() || 'key';
+        explanation = level === 'beginner'
+          ? `safely looks up '${keyArg}' inside '${dictTarget}' using .get() (returns None instead of crashing if missing) and saves into '${varName}'`
+          : level === 'intermediate'
+          ? `safely retrieves '${keyArg}' from '${dictTarget}' via .get() into '${varName}', avoiding KeyError on absent keys`
+          : `safe dictionary lookup '${dictTarget}.get(${keyArg})' bound to '${varName}' with implicit None default`;
       } else if (val === 'None') {
         explanation = level === 'beginner'
           ? `initializes '${varName}' to empty (None) until a value is needed`
@@ -1341,18 +1863,35 @@ function generateLocalFallbackAnalysis(
       }
     }
 
-    // 24. Clean Generic Fallback (NO "executes: ..." robotic echoes)
-    else {
+    // 28. Logger & Clean Generic Statements
+    else if (/(self\.)?logger\.(debug|info|warning|error|critical)\(/i.test(cleanCombined)) {
+      hasLogger = true;
+      const logMatch = cleanCombined.match(/logger\.(debug|info|warning|error|critical)\((.*)\)/i);
+      const logLevel = logMatch?.[1]?.toLowerCase() || 'info';
+      explanation = level === 'beginner'
+        ? `writes a diagnostic ${logLevel} message to the log for troubleshooting and tracking`
+        : level === 'intermediate'
+        ? `emits structured '${logLevel}' telemetry log message via logger.${logLevel}()`
+        : `dispatches '${logLevel}' diagnostic event to structured logging sink`;
+    } else if (cleanCombined.includes('.append(')) {
+      const listTarget = cleanCombined.split('.append(')[0].trim();
+      const itemArg = cleanCombined.match(/\.append\((.*)\)/)?.[1]?.trim() || 'item';
+      explanation = level === 'beginner'
+        ? `adds '${itemArg}' to the end of the '${listTarget}' list`
+        : level === 'intermediate'
+        ? `appends '${itemArg}' onto '${listTarget}' collection in O(1) amortized time`
+        : `pushes '${itemArg}' to '${listTarget}' sequence tail`;
+    } else {
       if (cleanCombined.includes('(') && cleanCombined.endsWith(')')) {
         const callName = cleanCombined.split('(')[0].trim();
         explanation = level === 'beginner'
-          ? `runs '${callName}()' to execute its task`
+          ? `calls '${callName}()' to perform its operation`
           : level === 'intermediate'
           ? `invokes method '${callName}()'`
           : `evaluates call expression '${callName}()'`;
       } else {
         explanation = level === 'beginner'
-          ? `runs operation: ${cleanCombined}`
+          ? `processes: ${cleanCombined}`
           : level === 'intermediate'
           ? `evaluates statement: ${cleanCombined}`
           : `processes statement: ${cleanCombined}`;

@@ -26,7 +26,7 @@ const PROVIDERS: Array<{
 }> = [
   {
     id: 'anthropic',
-    name: 'Anthropic Claude (Sonnet 3.5 / 3.7)',
+    name: 'Anthropic Claude (Sonnet 4.6 / 4 / 3.7)',
     badge: 'Premier Code Intelligence',
     badgeColor: 'bg-amber-100 text-amber-800 border-amber-200',
     description: 'Universally recognized for nuanced code explanations, deep logical reasoning, and single-read satisfaction.',
@@ -135,6 +135,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {PROVIDERS.map((p) => {
                 const isSelected = p.id === provider;
+                const hasKeyForThis = Boolean(getStoredApiKey(p.id).trim());
                 return (
                   <button
                     key={p.id}
@@ -157,9 +158,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
                         {p.description}
                       </p>
                     </div>
-                    <div className="mt-2">
+                    <div className="mt-2 flex items-center justify-between gap-1 flex-wrap">
                       <span className={`text-[9px] font-semibold px-2 py-0.5 rounded-full border ${p.badgeColor}`}>
                         {p.badge}
+                      </span>
+                      <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
+                        hasKeyForThis
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}>
+                        {hasKeyForThis ? '✓ Key Saved' : 'No Key'}
                       </span>
                     </div>
                   </button>
