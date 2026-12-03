@@ -86,7 +86,7 @@ export async function testAIConnection(
       return { ok: true, modelUsed: 'OpenRouter Sonnet', message: `Connected to OpenRouter (${reply.slice(0, 40)})` };
     }
     const reply = await askWithGemini(cleanKey, testPrompt);
-    return { ok: true, modelUsed: 'Google Gemini 2.5 Flash', message: `Connected to Gemini 2.5 Flash (${reply.slice(0, 40)})` };
+    return { ok: true, modelUsed: 'Google Gemini Flash', message: `Connected to Google Gemini (${reply.slice(0, 40)})` };
   } catch (err: any) {
     return { ok: false, modelUsed: provider, message: err?.message || 'Connection failed' };
   }
@@ -115,21 +115,7 @@ export async function analyzeCodeWithGemini(
 
   try {
     if (providerToUse === 'gemini') {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
-        }),
-      });
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData?.error?.message || `HTTP ${response.status}`);
-      }
-      const data = await response.json();
-      rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      rawText = await askWithGemini(apiKey, prompt, true);
     } else if (providerToUse === 'anthropic') {
       rawText = await askWithAnthropic(apiKey, prompt + '\n\nReturn ONLY raw valid JSON matching the schema above (no markdown code fences).', 4096);
     } else if (providerToUse === 'openai') {
@@ -166,7 +152,7 @@ export function getActiveAIStatus(): ActiveAIStatus {
 
   const labels: Record<AIProvider, string> = {
     anthropic: 'Claude Sonnet',
-    gemini: 'Gemini 2.5 Flash',
+    gemini: 'Gemini 3.5 Flash',
     openai: 'OpenAI GPT-4o',
     openrouter: 'OpenRouter Sonnet',
   };
@@ -328,30 +314,65 @@ async function askWithOpenAI(
 }
 
 /**
- * Google Gemini 2.5 Flash API
+ * Google Gemini API (Uses gemini-3.5-flash-lite with automatic model fallback)
  */
 async function askWithGemini(
   apiKey: string,
-  prompt: string
+  prompt: string,
+  jsonMode = false
 ): Promise<string> {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.2 }
-    })
-  });
+  const candidateModels = [
+    'gemini-3.5-flash-lite',
+    'gemini-3.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-2.0-flash',
+  ];
 
-  if (!response.ok) {
+  let lastError = 'Unknown Gemini API error';
+
+  for (const model of candidateModels) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    const generationConfig: Record<string, any> = {
+      temperature: jsonMode ? 0.1 : 0.2,
+    };
+    if (jsonMode) {
+      generationConfig.responseMimeType = 'application/json';
+    }
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig,
+      })
+    });
+
+    if (response.ok) {
+      const data = await response.json();
+      return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "No explanation returned.";
+    }
+
     const errorData = await response.json().catch(() => ({}));
     const message = errorData?.error?.message || `HTTP ${response.status}: ${response.statusText}`;
-    throw new Error(`Gemini API Error: ${message}`);
+    lastError = message;
+
+    const msgLower = message.toLowerCase();
+    // Retry next Gemini model ID if unavailable, deprecated, or not found for this key
+    if (
+      response.status !== 404 &&
+      response.status !== 400 &&
+      !msgLower.includes('no longer available') &&
+      !msgLower.includes('not found') &&
+      !msgLower.includes('deprecated') &&
+      !msgLower.includes('model')
+    ) {
+      break;
+    }
   }
 
-  const data = await response.json();
-  return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "No explanation returned.";
+  throw new Error(`Gemini API Error: ${lastError}`);
 }
 
 /**
@@ -437,7 +458,7 @@ CRITICAL RULES FOR YOUR ANSWER:
     providerName = 'OpenRouter Sonnet (Live AI)';
     answer = await askWithOpenRouter(apiKey, prompt);
   } else {
-    providerName = 'Google Gemini 2.5 Flash (Live AI)';
+    providerName = 'Google Gemini 3.5 Flash (Live AI)';
     answer = await askWithGemini(apiKey, prompt);
   }
 
@@ -795,7 +816,10 @@ function summarizeLocalBlock(
     const ifMatch = text.match(/^(if|elif)\s+(.*?):$/);
     if (ifMatch) {
       const cond = ifMatch[2].replace(/^\((.*)\)$/, '$1').trim();
-      if (cond.includes(' in ')) {
+      if (cond.includes(' not in ') && !cond.includes(' and ') && !cond.includes(' or ')) {
+        const [item, container] = cond.split(/\s+not in\s+/);
+        stepDescriptions.push(`• ${lineRef}: Checks if '${item.trim()}' is NOT yet present inside '${container.trim()}' before initializing it.`);
+      } else if (cond.includes(' in ') && !cond.includes(' and ') && !cond.includes(' or ')) {
         const [item, container] = cond.split(/\s+in\s+/);
         stepDescriptions.push(`• ${lineRef}: Checks if '${item.trim()}' exists inside '${container.trim()}' (only processes matching records).`);
       } else if (cond.includes('==') || cond.includes('and')) {
@@ -1844,7 +1868,14 @@ function generateLocalFallbackAnalysis(
       const rawCond = cleanCombined.replace(/^(if|elif)\s+|:$/g, '').trim();
       const innerCond = rawCond.replace(/^\((.*)\)$/, '$1').trim();
 
-      if (innerCond.includes(' in ') && !innerCond.includes(' and ') && !innerCond.includes(' or ')) {
+      if (innerCond.includes(' not in ') && !innerCond.includes(' and ') && !innerCond.includes(' or ')) {
+        const [lhs, rhs] = innerCond.split(/\s+not in\s+/);
+        explanation = level === 'beginner'
+          ? `${prefixLabel} '${lhs.trim()}' is NOT already inside '${rhs.trim()}' so it can safely create/register a fresh entry`
+          : level === 'intermediate'
+          ? `missing-key guard (${isElif ? 'elif' : 'if'}): verifies '${lhs.trim()}' is not yet in '${rhs.trim()}' before initializing`
+          : `absence predicate (${isElif ? 'elif' : 'if'}): prevents overwriting existing key via '${lhs.trim()} not in ${rhs.trim()}'`;
+      } else if (innerCond.includes(' in ') && !innerCond.includes(' and ') && !innerCond.includes(' or ')) {
         const [lhs, rhs] = innerCond.split(/\s+in\s+/);
         explanation = level === 'beginner'
           ? `${prefixLabel} '${lhs.trim()}' exists inside '${rhs.trim()}' before trying to read it`

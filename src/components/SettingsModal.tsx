@@ -36,7 +36,7 @@ const PROVIDERS: Array<{
   },
   {
     id: 'gemini',
-    name: 'Google Gemini (Gemini 2.5 Flash)',
+    name: 'Google Gemini (Gemini 3.5 Flash Lite)',
     badge: '100% Free Forever Tier',
     badgeColor: 'bg-emerald-100 text-emerald-800 border-emerald-200',
     description: 'Ultra-fast and cost-free via Google AI Studio. Excellent for instant walkthroughs and code querying.',
