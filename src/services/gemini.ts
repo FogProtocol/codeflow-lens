@@ -62,58 +62,84 @@ export interface AnalysisResponse {
   whyBuiltRationales: WhyBuiltRationale[];
 }
 
+export async function testAIConnection(
+  provider: AIProvider,
+  apiKey: string
+): Promise<{ ok: boolean; modelUsed: string; message: string }> {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) {
+    return { ok: false, modelUsed: provider, message: 'Please enter an API key first.' };
+  }
+
+  try {
+    const testPrompt = 'Reply with exactly the single word: CONNECTED';
+    if (provider === 'anthropic') {
+      const reply = await askWithAnthropic(cleanKey, testPrompt);
+      return { ok: true, modelUsed: 'Claude Sonnet', message: `Connected to Claude Sonnet (${reply.slice(0, 40)})` };
+    }
+    if (provider === 'openai') {
+      const reply = await askWithOpenAI(cleanKey, testPrompt);
+      return { ok: true, modelUsed: 'OpenAI GPT-4o-mini', message: `Connected to OpenAI (${reply.slice(0, 40)})` };
+    }
+    if (provider === 'openrouter') {
+      const reply = await askWithOpenRouter(cleanKey, testPrompt);
+      return { ok: true, modelUsed: 'OpenRouter Sonnet', message: `Connected to OpenRouter (${reply.slice(0, 40)})` };
+    }
+    const reply = await askWithGemini(cleanKey, testPrompt);
+    return { ok: true, modelUsed: 'Google Gemini 2.5 Flash', message: `Connected to Gemini 2.5 Flash (${reply.slice(0, 40)})` };
+  } catch (err: any) {
+    return { ok: false, modelUsed: provider, message: err?.message || 'Connection failed' };
+  }
+}
+
 export async function analyzeCodeWithGemini(
   targetFile: FilePaneData,
   allFiles: FilePaneData[],
   level: AudienceLevel,
   apiKeyOverride?: string
 ): Promise<AnalysisResponse> {
-  const apiKey = (apiKeyOverride || getStoredApiKey('gemini')).trim();
+  const activeProvider = getStoredAIProvider();
+  const activeKey = (apiKeyOverride || getStoredApiKey(activeProvider)).trim();
+  const geminiFallbackKey = getStoredApiKey('gemini').trim();
 
-  // If no API key is provided, provide a rich, deep local line-by-line breakdown with mental models
+  const providerToUse: AIProvider = activeKey ? activeProvider : (geminiFallbackKey ? 'gemini' : activeProvider);
+  const apiKey = activeKey || geminiFallbackKey;
+
+  // If no API key is configured for any provider, use the local analyzer
   if (!apiKey) {
     return generateLocalFallbackAnalysis(targetFile, level);
   }
 
   const prompt = buildAnalysisPrompt(targetFile, allFiles, level);
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
-
-  const requestBody = {
-    contents: [
-      {
-        role: 'user',
-        parts: [{ text: prompt }]
-      }
-    ],
-    generationConfig: {
-      temperature: 0.1,
-      responseMimeType: 'application/json',
-    }
-  };
-
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(requestBody),
-  });
-
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    const message = errorData?.error?.message || `HTTP ${response.status}: ${response.statusText}`;
-    throw new Error(`Gemini API Error: ${message}`);
-  }
-
-  const data = await response.json();
-  const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-
-  if (!rawText) {
-    throw new Error('Gemini returned an empty response. Please try again.');
-  }
+  let rawText = '';
 
   try {
-    const parsed = JSON.parse(rawText);
+    if (providerToUse === 'gemini') {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
+        }),
+      });
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(errorData?.error?.message || `HTTP ${response.status}`);
+      }
+      const data = await response.json();
+      rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    } else if (providerToUse === 'anthropic') {
+      rawText = await askWithAnthropic(apiKey, prompt + '\n\nReturn ONLY raw valid JSON matching the schema above (no markdown code fences).', 4096);
+    } else if (providerToUse === 'openai') {
+      rawText = await askWithOpenAI(apiKey, prompt + '\n\nReturn ONLY raw valid JSON matching the schema above.');
+    } else if (providerToUse === 'openrouter') {
+      rawText = await askWithOpenRouter(apiKey, prompt + '\n\nReturn ONLY raw valid JSON matching the schema above.');
+    }
+
+    const cleanedJson = rawText.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```$/i, '').trim();
+    const parsed = JSON.parse(cleanedJson);
     const fallback = generateLocalFallbackAnalysis(targetFile, level);
     return {
       summary: parsed.summary || fallback.summary,
@@ -173,7 +199,8 @@ export function getActiveAIStatus(): ActiveAIStatus {
  */
 async function askWithAnthropic(
   apiKey: string,
-  prompt: string
+  prompt: string,
+  maxTokens = 1024
 ): Promise<string> {
   const endpoint = 'https://api.anthropic.com/v1/messages';
   const candidateModels = [
@@ -196,7 +223,7 @@ async function askWithAnthropic(
       },
       body: JSON.stringify({
         model,
-        max_tokens: 1024,
+        max_tokens: maxTokens,
         temperature: 0.2,
         messages: [
           {
@@ -876,6 +903,56 @@ function summarizeLocalBlock(
   return `${leadSummary}\n\n${shownSteps.join('\n')}${moreNote}`;
 }
 
+function summarizeLineRange(
+  lines: string[],
+  startLine: number,
+  endLine: number,
+  level: AudienceLevel
+): string {
+  const s = Math.max(1, Math.min(startLine, lines.length));
+  const e = Math.max(s, Math.min(endLine, lines.length));
+  const slice = lines.slice(s - 1, e);
+  const joined = slice.map(l => l.trim()).filter(Boolean).join(' ');
+
+  // Detect multiline function/constructor parameter signature (e.g. def __init__(self, score: int = 0, ...))
+  const defMatch = joined.match(/^(?:async\s+)?def\s+([A-Za-z0-9_]+)\s*\((.*)$/);
+  if (defMatch) {
+    const fnName = defMatch[1];
+    const isCtor = fnName === '__init__';
+    const rawParams = defMatch[2]
+      .replace(/\)\s*(->\s*[^:]+)?\s*:?$/, '')
+      .split(',')
+      .map(p => p.trim())
+      .filter(p => p && p !== 'self' && p !== 'cls');
+
+    const paramBullets = rawParams.slice(0, 12).map(p => `• \`${p}\``).join('\n');
+    const extra = rawParams.length > 12 ? `\n• (+ ${rawParams.length - 12} more parameters)` : '';
+
+    if (isCtor) {
+      return level === 'beginner'
+        ? `Lines ${s}–${e} declare the setup inputs (constructor parameters) for \`__init__\`. Whenever this class is created, callers can customize any of these options (or fall back to their default values):\n\n${paramBullets}${extra}`
+        : `Lines ${s}–${e} declare the \`__init__\` constructor signature and default parameter configuration (${rawParams.length} configurable options):\n\n${paramBullets}${extra}`;
+    }
+    return `Lines ${s}–${e} define the signature for \`${fnName}\` accepting parameters:\n\n${paramBullets}${extra}`;
+  }
+
+  // Otherwise describe each non-empty line inside s..e
+  const notes: string[] = [];
+  for (let idx = s - 1; idx < e; idx++) {
+    const t = lines[idx].trim();
+    if (!t || t.startsWith('#') || t.startsWith('//')) continue;
+    if (t.includes('=')) {
+      const eq = t.indexOf('=');
+      notes.push(`• L${idx + 1}: Sets \`${t.slice(0, eq).trim()}\` = \`${t.slice(eq + 1).trim()}\``);
+    } else {
+      notes.push(`• L${idx + 1}: \`${t}\``);
+    }
+  }
+  return notes.length > 0
+    ? `Lines ${s}–${e} perform the following steps:\n\n${notes.slice(0, 12).join('\n')}`
+    : `Lines ${s}–${e} contain whitespace/comments organizing the block structure.`;
+}
+
 function getOfflineQueryResponse(
   fullCode: string,
   question: string,
@@ -884,6 +961,16 @@ function getOfflineQueryResponse(
 ): string {
   const q = question.toLowerCase();
   const lines = fullCode.split('\n');
+
+  // 0. Check if user specifically asked about a line range ("line 38 to 50", "lines 38-50")
+  const rangeMatch = question.match(/(?:lines?\s+|L)(\d+)\s*(?:to|-|–|through)\s*(?:lines?\s+|L)?(\d+)/i);
+  if (rangeMatch) {
+    const rStart = parseInt(rangeMatch[1], 10);
+    const rEnd = parseInt(rangeMatch[2], 10);
+    if (!Number.isNaN(rStart) && !Number.isNaN(rEnd)) {
+      return summarizeLineRange(lines, rStart, rEnd, level);
+    }
+  }
 
   // 1. Check if user is asking about code output, execution, or testing an input value!
   const executionSim = simulateCodeExecutionForQuery(fullCode, question);

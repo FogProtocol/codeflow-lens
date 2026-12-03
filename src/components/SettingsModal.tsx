@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { X, Key, Check, AlertCircle, ExternalLink, Globe, ShieldCheck, Sparkles, Cpu } from 'lucide-react';
+import { X, Key, Check, AlertCircle, ExternalLink, Globe, ShieldCheck, Sparkles, Cpu, Zap } from 'lucide-react';
 import { 
   getStoredApiKey, 
   setStoredApiKey, 
   clearStoredApiKey,
   getStoredAIProvider,
-  setStoredAIProvider
+  setStoredAIProvider,
+  testAIConnection
 } from '../services/gemini';
 import { AIProvider } from '../types';
 
@@ -67,12 +68,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
   const [apiKey, setApiKey] = useState(getStoredApiKey(getStoredAIProvider()));
   const [isSaved, setIsSaved] = useState(false);
   const [showKey, setShowKey] = useState(false);
+  const [isTesting, setIsTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       const activeProv = getStoredAIProvider();
       setProvider(activeProv);
       setApiKey(getStoredApiKey(activeProv));
+      setTestResult(null);
     }
   }, [isOpen]);
 
@@ -82,6 +86,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
     setProvider(newProv);
     setStoredAIProvider(newProv);
     setApiKey(getStoredApiKey(newProv));
+    setTestResult(null);
+    onKeySaved();
+  };
+
+  const handleKeyInputChange = (val: string) => {
+    setApiKey(val);
+    setTestResult(null);
+    const trimmed = val.trim();
+    if (trimmed.startsWith('sk-ant-') && provider !== 'anthropic') {
+      setProvider('anthropic');
+      setStoredAIProvider('anthropic');
+      setStoredApiKey(trimmed, 'anthropic');
+      onKeySaved();
+    } else if (trimmed.startsWith('AIza') && provider !== 'gemini') {
+      setProvider('gemini');
+      setStoredAIProvider('gemini');
+      setStoredApiKey(trimmed, 'gemini');
+      onKeySaved();
+    } else if (trimmed.startsWith('sk-or-') && provider !== 'openrouter') {
+      setProvider('openrouter');
+      setStoredAIProvider('openrouter');
+      setStoredApiKey(trimmed, 'openrouter');
+      onKeySaved();
+    }
   };
 
   const handleSave = () => {
@@ -92,13 +120,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
     setTimeout(() => setIsSaved(false), 2000);
   };
 
+  const handleTestConnection = async () => {
+    setStoredAIProvider(provider);
+    setStoredApiKey(apiKey, provider);
+    onKeySaved();
+    setIsTesting(true);
+    setTestResult(null);
+    const res = await testAIConnection(provider, apiKey);
+    setTestResult({ ok: res.ok, message: res.message });
+    setIsTesting(false);
+  };
+
   const handleClear = () => {
     clearStoredApiKey(provider);
     setApiKey('');
+    setTestResult(null);
     onKeySaved();
   };
 
   const currentProviderInfo = PROVIDERS.find(p => p.id === provider) || PROVIDERS[0];
+  const savedOtherProvider = PROVIDERS.find(p => p.id !== provider && Boolean(getStoredApiKey(p.id).trim()));
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs animate-in fade-in">
@@ -198,7 +239,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
               <input
                 type={showKey ? 'text' : 'password'}
                 value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
+                onChange={(e) => handleKeyInputChange(e.target.value)}
                 placeholder={currentProviderInfo.placeholder}
                 className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 placeholder-slate-400 text-xs font-mono focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600 transition-all pr-24 shadow-inner"
               />
@@ -210,6 +251,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
                 {showKey ? 'Hide' : 'Show'}
               </button>
             </div>
+
+            {!apiKey.trim() && (
+              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div>
+                    <strong>No API key saved for {currentProviderInfo.name} on this site.</strong> Without a key, CodeFlow Lens uses its offline <strong>Local Smart Code Analyzer</strong> (pattern-matching engine) instead of calling a live LLM.
+                  </div>
+                  {savedOtherProvider && (
+                    <button
+                      type="button"
+                      onClick={() => handleProviderChange(savedOtherProvider.id)}
+                      className="text-blue-700 hover:text-blue-900 font-bold underline cursor-pointer"
+                    >
+                      → Switch to {savedOtherProvider.name} (Key already saved!)
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {testResult && (
+              <div className={`p-2.5 rounded-xl border text-xs flex items-center gap-2 ${
+                testResult.ok
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-red-50 border-red-200 text-red-900'
+              }`}>
+                {testResult.ok ? <Check className="w-4 h-4 text-emerald-600 shrink-0" /> : <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />}
+                <span>{testResult.message}</span>
+              </div>
+            )}
 
             <div className="flex items-center justify-between pt-1">
               <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
@@ -253,20 +325,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-3 px-6 py-3.5 bg-slate-50 border-t border-slate-200 shrink-0">
+        <div className="flex items-center justify-between gap-3 px-6 py-3.5 bg-slate-50 border-t border-slate-200 shrink-0">
           <button
-            onClick={onClose}
-            className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-200 transition-colors"
+            type="button"
+            onClick={handleTestConnection}
+            disabled={isTesting || !apiKey.trim()}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors disabled:opacity-40 cursor-pointer"
           >
-            Close
+            <Zap className={`w-3.5 h-3.5 ${isTesting ? 'animate-spin' : ''}`} />
+            <span>{isTesting ? 'Testing...' : 'Test Live Connection'}</span>
           </button>
-          <button
-            onClick={handleSave}
-            className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-2xs"
-          >
-            {isSaved ? <Check className="w-3.5 h-3.5" /> : null}
-            <span>{isSaved ? 'Saved!' : 'Save Model & Key'}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={onClose}
+              className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-200 transition-colors"
+            >
+              Close
+            </button>
+            <button
+              onClick={handleSave}
+              className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-2xs cursor-pointer"
+            >
+              {isSaved ? <Check className="w-3.5 h-3.5" /> : null}
+              <span>{isSaved ? 'Saved & Active!' : 'Save Model & Key'}</span>
+            </button>
+          </div>
         </div>
 
       </div>

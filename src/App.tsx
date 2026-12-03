@@ -3,7 +3,7 @@ import { Header } from './components/Header';
 import { FilePane } from './components/FilePane';
 import { SettingsModal } from './components/SettingsModal';
 import { AudienceLevel, FilePaneData, SupportedLanguage } from './types';
-import { analyzeCodeWithGemini, getStoredApiKey } from './services/gemini';
+import { analyzeCodeWithGemini, getActiveAIStatus } from './services/gemini';
 import { UploadCloud, FileCode, Sparkles, BookOpen, GraduationCap, Cpu } from 'lucide-react';
 
 export function App() {
@@ -11,6 +11,7 @@ export function App() {
   const [audienceLevel, setAudienceLevel] = useState<AudienceLevel | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [hasApiKey, setHasApiKey] = useState(false);
+  const [settingsVersion, setSettingsVersion] = useState(0);
   const [activeLineNumber, setActiveLineNumber] = useState<number | null>(null);
 
   // Panes array starts completely empty by default!
@@ -25,8 +26,8 @@ export function App() {
   const [initialPasteText, setInitialPasteText] = useState('');
 
   useEffect(() => {
-    setHasApiKey(Boolean(getStoredApiKey()));
-  }, []);
+    setHasApiKey(getActiveAIStatus().hasLiveKey);
+  }, [settingsVersion]);
 
   // Update widths whenever pane count changes
   useEffect(() => {
@@ -443,7 +444,10 @@ export function App() {
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
-        onKeySaved={() => setHasApiKey(Boolean(getStoredApiKey()))}
+        onKeySaved={() => {
+          setHasApiKey(getActiveAIStatus().hasLiveKey);
+          setSettingsVersion(v => v + 1);
+        }}
       />
 
     </div>
