@@ -148,23 +148,23 @@ export const FilePane: React.FC<FilePaneProps> = ({
     <div className="flex flex-col h-full bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs hover:shadow-md transition-shadow">
       
       {/* PANE TOP BAR */}
-      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-100/90 border-b border-slate-200">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-100/90 border-b border-slate-200 shrink-0">
         
         {/* Left: File name & Language */}
-        <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+        <div className="flex items-center gap-1.5 flex-1 min-w-0">
           <FileCode className="w-4 h-4 text-blue-600 shrink-0" />
           <input
             type="text"
             value={pane.fileName}
             onChange={(e) => onUpdatePane({ fileName: e.target.value })}
-            className="bg-transparent text-xs font-bold text-slate-900 hover:bg-white focus:bg-white px-2 py-1 rounded border border-transparent focus:border-slate-300 focus:outline-none w-44 transition-all"
+            className="bg-transparent text-xs font-bold text-slate-900 hover:bg-white focus:bg-white px-2 py-1 rounded border border-transparent focus:border-slate-300 focus:outline-none w-28 sm:w-44 min-w-0 transition-all"
             placeholder="filename.py"
           />
 
           <select
             value={pane.language}
             onChange={(e) => onUpdatePane({ language: e.target.value as SupportedLanguage })}
-            className="text-[11px] bg-white text-slate-700 border border-slate-300 rounded-md px-2 py-1 focus:outline-none focus:border-blue-500 font-mono shadow-2xs"
+            className="text-[11px] bg-white text-slate-700 border border-slate-300 rounded-md px-1.5 py-1 focus:outline-none focus:border-blue-500 font-mono shadow-2xs max-w-[130px] sm:max-w-none"
           >
             {SUPPORTED_LANGUAGES.map((l) => (
               <option key={l.value} value={l.value}>
@@ -175,7 +175,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
         </div>
 
         {/* Right Controls: Edit, Upload & Close */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {/* Edit / Paste Code Toggle button if already in view mode */}
           {!isInputMode && (
             <>

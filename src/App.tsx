@@ -218,7 +218,7 @@ export function App() {
   };
 
   return (
-    <div className="flex flex-col h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 font-sans">
+    <div className="flex flex-col h-[100dvh] w-full overflow-hidden bg-slate-50 text-slate-900 font-sans">
       
       {/* Top Header */}
       <Header
@@ -270,14 +270,14 @@ export function App() {
       )}
 
       {/* Main Workspace */}
-      <main className="flex-1 overflow-hidden p-3 relative">
+      <main className="flex-1 min-h-0 overflow-hidden p-2 sm:p-3 relative">
         {panes.length === 0 ? (
           /* ================= EMPTY CANVAS ON LOAD ================= */
           <div
             onDragOver={(e) => { e.preventDefault(); setIsDraggingOver(true); }}
             onDragLeave={() => setIsDraggingOver(false)}
             onDrop={handleDropFiles}
-            className={`h-full w-full flex flex-col items-center justify-center rounded-2xl border-2 border-dashed transition-all p-6 ${
+            className={`h-full w-full overflow-y-auto flex flex-col items-center justify-center rounded-2xl border-2 border-dashed transition-all p-4 sm:p-6 ${
               isDraggingOver
                 ? 'border-blue-500 bg-blue-50/50'
                 : 'border-slate-300 bg-white shadow-xs'
@@ -399,14 +399,16 @@ export function App() {
           /* ================= RESIZABLE MULTI-PANE WORKSPACE ================= */
           <div 
             ref={containerRef}
-            className="flex h-full w-full select-none"
+            className="flex flex-col md:flex-row h-full w-full select-none gap-2 md:gap-0 overflow-y-auto md:overflow-hidden"
           >
             {panes.map((pane, idx) => (
               <React.Fragment key={pane.id}>
                 {/* Resizable Pane Container */}
                 <div
-                  style={{ width: `${paneWidths[idx] || 100 / panes.length}%` }}
-                  className="h-full min-w-[200px] flex-shrink-0"
+                  style={{ '--pane-w': `${paneWidths[idx] || 100 / panes.length}%` } as React.CSSProperties}
+                  className={`w-full md:w-[var(--pane-w)] ${
+                    panes.length > 1 ? 'min-h-[75vh] md:min-h-0 md:h-full' : 'h-full'
+                  } min-w-0 md:min-w-[200px] flex-shrink-0`}
                 >
                   <FilePane
                     pane={pane}

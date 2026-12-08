@@ -81,6 +81,8 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
 
   // Resizable split ratio between code and explanation
   const [internalSplitRatio, setInternalSplitRatio] = useState<number>(splitRatio || 50);
+  const [mobileSplitRatio, setMobileSplitRatio] = useState<number>(42);
+  const [mobileViewMode, setMobileViewMode] = useState<'split' | 'code' | 'explain'>('split');
   const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
   const splitContainerRef = useRef<HTMLDivElement>(null);
 
@@ -275,6 +277,37 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
 
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
+  };
+
+  const handleStartMobileVerticalResize = (e: React.MouseEvent | React.TouchEvent) => {
+    setIsDraggingSplit(true);
+    const startY = 'touches' in e ? e.touches[0].clientY : e.clientY;
+    const initialRatio = mobileSplitRatio;
+    const containerHeight = splitContainerRef.current?.getBoundingClientRect().height || 600;
+
+    const handleMove = (clientY: number) => {
+      const deltaY = clientY - startY;
+      const newRatio = Math.min(75, Math.max(20, Math.round(initialRatio + (deltaY / containerHeight) * 100)));
+      setMobileSplitRatio(newRatio);
+    };
+
+    const handleMouseMove = (moveEvent: MouseEvent) => handleMove(moveEvent.clientY);
+    const handleTouchMove = (touchEvent: TouchEvent) => {
+      if (touchEvent.touches[0]) handleMove(touchEvent.touches[0].clientY);
+    };
+
+    const handleEnd = () => {
+      setIsDraggingSplit(false);
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleEnd);
+      window.removeEventListener('touchmove', handleTouchMove);
+      window.removeEventListener('touchend', handleEnd);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleEnd);
+    window.addEventListener('touchmove', handleTouchMove, { passive: true });
+    window.addEventListener('touchend', handleEnd);
   };
 
   // In-card query input state
@@ -706,23 +739,72 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
   return (
     <div
       ref={outerContainerRef}
-      className={`flex ${isChatbotOpen && chatMode === 'dock-bottom' ? 'flex-col' : 'flex-row'} bg-white h-full w-full overflow-hidden relative ${
+      className={`flex ${
+        isChatbotOpen && chatMode === 'dock-bottom'
+          ? 'flex-col'
+          : isChatbotOpen && chatMode === 'dock-right'
+          ? 'flex-col md:flex-row'
+          : 'flex-row'
+      } bg-white h-full w-full overflow-hidden relative ${
         isDraggingSplit || isDraggingChat || isResizingChat ? 'select-none' : ''
       }`}
     >
       {/* ================= PRIMARY WORKSPACE: CODE + EXPLANATIONS ================= */}
       <div 
         ref={splitContainerRef}
-        className={`flex-1 min-w-0 min-h-0 flex flex-col lg:flex-row bg-white overflow-hidden relative ${
+        className={`flex-1 min-w-0 min-h-0 flex flex-col md:flex-row bg-white overflow-hidden relative ${
           isDraggingSplit ? 'cursor-col-resize' : ''
         }`}
       >
+
+      {/* MOBILE (< md) QUICK SWITCH BAR SO EXPLANATIONS ARE ALWAYS 1-TAP ACCESSIBLE */}
+      {!isCodeOnly && (
+        <div className="flex md:hidden items-center justify-between px-3 py-1.5 bg-slate-100 border-b border-slate-200 shrink-0 text-[11px]">
+          <span className="font-bold text-slate-600 uppercase tracking-wider text-[10px]">Layout:</span>
+          <div className="flex items-center gap-1 bg-white p-0.5 rounded-lg border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setMobileViewMode('split')}
+              className={`px-2 py-0.5 rounded font-semibold transition-colors ${
+                mobileViewMode === 'split' ? 'bg-blue-600 text-white' : 'text-slate-600'
+              }`}
+            >
+              Split
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileViewMode('explain')}
+              className={`px-2 py-0.5 rounded font-semibold transition-colors ${
+                mobileViewMode === 'explain' ? 'bg-blue-600 text-white' : 'text-slate-600'
+              }`}
+            >
+              Explanations
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileViewMode('code')}
+              className={`px-2 py-0.5 rounded font-semibold transition-colors ${
+                mobileViewMode === 'code' ? 'bg-blue-600 text-white' : 'text-slate-600'
+              }`}
+            >
+              Code
+            </button>
+          </div>
+        </div>
+      )}
       
       {/* ================= LEFT COLUMN: CODE STREAM ================= */}
       <div 
         ref={codeContainerRef}
-        style={{ '--code-split': isCodeOnly ? '100%' : `${internalSplitRatio}%` } as React.CSSProperties}
-        className="w-full lg:w-[var(--code-split)] h-full overflow-y-auto overflow-x-auto p-4 bg-slate-50/60 font-mono text-xs selection:bg-blue-100 scroll-smooth relative transition-[width] duration-75 shrink-0"
+        style={{
+          '--code-split': isCodeOnly ? '100%' : `${internalSplitRatio}%`,
+          '--mobile-code-h': isCodeOnly || mobileViewMode === 'code' ? '100%' : `${mobileSplitRatio}%`,
+        } as React.CSSProperties}
+        className={`${
+          !isCodeOnly && mobileViewMode === 'explain' ? 'hidden md:block' : 'block'
+        } w-full md:w-[var(--code-split)] ${
+          isCodeOnly ? 'h-full' : 'h-[var(--mobile-code-h)] md:h-full'
+        } min-h-0 overflow-y-auto overflow-x-auto p-3 md:p-4 bg-slate-50/60 font-mono text-xs selection:bg-blue-100 scroll-smooth relative transition-[width] duration-75 shrink-0`}
       >
         {/* Floating pill inside code frame when in code-only mode to restore explanations */}
         {isCodeOnly && (
@@ -791,11 +873,23 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
         </div>
       </div>
 
-      {/* ================= DRAGGABLE RESIZE DIVIDER ================= */}
+      {/* ================= MOBILE HORIZONTAL RESIZE DIVIDER (< md) ================= */}
+      {!isCodeOnly && mobileViewMode === 'split' && (
+        <div
+          onMouseDown={handleStartMobileVerticalResize}
+          onTouchStart={handleStartMobileVerticalResize}
+          className="flex md:hidden h-3 w-full cursor-row-resize bg-slate-200 hover:bg-blue-500 active:bg-blue-600 transition-colors items-center justify-center shrink-0 z-20 select-none touch-none"
+          title="Drag up or down to adjust code vs explanation height"
+        >
+          <div className="h-1 w-12 rounded-full bg-slate-400" />
+        </div>
+      )}
+
+      {/* ================= DRAGGABLE RESIZE DIVIDER (DESKTOP / TABLET >= md) ================= */}
       {!isCodeOnly && (
         <div
           onMouseDown={handleStartSplitResize}
-          className={`hidden lg:flex w-2.5 hover:w-3.5 active:w-3.5 h-full cursor-col-resize bg-slate-200/90 hover:bg-blue-500 active:bg-blue-600 transition-colors flex-col items-center justify-center shrink-0 z-20 group select-none relative ${
+          className={`hidden md:flex w-2.5 hover:w-3.5 active:w-3.5 h-full cursor-col-resize bg-slate-200/90 hover:bg-blue-500 active:bg-blue-600 transition-colors flex-col items-center justify-center shrink-0 z-20 group select-none relative ${
             isDraggingSplit ? 'bg-blue-600 w-3.5' : ''
           }`}
           title="Drag left or right to adjust frame size between code and explanation"
@@ -819,7 +913,9 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
       {!isCodeOnly && (
         <div 
           ref={cardsContainerRef}
-          className="flex-1 min-w-0 h-full overflow-y-auto p-4 bg-white space-y-3 scroll-smooth relative"
+          className={`${
+            mobileViewMode === 'code' ? 'hidden md:block' : 'block'
+          } flex-1 min-w-0 min-h-0 md:h-full overflow-y-auto p-3 md:p-4 bg-white space-y-3 scroll-smooth relative`}
         >
         {lineExplanations.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-64 text-center p-6 text-slate-500">
@@ -1445,14 +1541,14 @@ export const DualStreamView: React.FC<DualStreamViewProps> = ({
         <>
           <div
             onMouseDown={handleDockWidthResize}
-            className="hidden lg:flex w-2.5 hover:w-3 h-full cursor-col-resize bg-slate-200 hover:bg-indigo-500 active:bg-indigo-600 transition-colors flex-col items-center justify-center shrink-0 z-20 group"
+            className="hidden md:flex w-2.5 hover:w-3 h-full cursor-col-resize bg-slate-200 hover:bg-indigo-500 active:bg-indigo-600 transition-colors flex-col items-center justify-center shrink-0 z-20 group"
             title="Drag left or right to resize AI Chatbot panel"
           >
             <div className="w-1 h-10 rounded-full bg-slate-400 group-hover:bg-white transition-colors" />
           </div>
           <div
-            style={{ width: `${chatDockWidth}px` }}
-            className="h-full max-w-[65%] flex flex-col bg-white border-l border-slate-200 shrink-0 shadow-xs relative z-20"
+            style={{ '--chat-dock-w': `${chatDockWidth}px` } as React.CSSProperties}
+            className="w-full md:w-[var(--chat-dock-w)] h-[48%] md:h-full md:max-w-[65%] flex flex-col bg-white border-t md:border-t-0 md:border-l border-slate-200 shrink-0 shadow-xs relative z-20"
           >
             {renderChatbotInner()}
           </div>
